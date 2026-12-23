@@ -1,10 +1,10 @@
 /* ===================== SERVICE WORKER ===================== */
-const CACHE = 'dash-v3';
+const CACHE = 'dash-v4';
 const STATIC = [
-  '/',
-  '/index.html',
-  '/style.css',
-  '/script.js',
+  './',
+  './index.html',
+  './style.css',
+  './script.js',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'
 ];
@@ -32,19 +32,16 @@ self.addEventListener('activate', e => {
 // - API calls (open-meteo, etc.): network-first, fallback to cache
 // - External CDN: stale-while-revalidate
 self.addEventListener('fetch', e => {
+  if(e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
   const isSameOrigin = url.origin === self.location.origin;
   const isAPI = url.hostname.includes('open-meteo.com')
     || url.hostname.includes('geocoding-api')
     || url.hostname.includes('hacker-news')
     || url.hostname.includes('coingecko.com')
-    || url.hostname.includes('github.com')
-    || url.hostname.includes('reddit.com')
-    || url.hostname.includes('lobste.rs');
+    || url.hostname.includes('github.com');
   const isCDN = url.hostname.includes('unpkg.com')
-    || url.hostname.includes('cartocdn.com')
-    || url.hostname.includes('openstreetmap.org')
-    || url.hostname.includes('google.com');
+    || url.hostname.includes('cartocdn.com');
 
   if(isAPI){
     // Network-first: try network, cache as fallback
@@ -77,6 +74,5 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Everything else: pass through
-  e.respondWith(fetch(e.request).catch(() => new Response('', { status: 503 })));
+  // everything else goes straight to the browser
 });

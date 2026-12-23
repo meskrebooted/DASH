@@ -1,32 +1,7 @@
 (function(){
   "use strict";
 
-  /* ===================== SERVICE WORKER ===================== */
-  const LS_SW = 'dash_sw_asked';
-  if('serviceWorker' in navigator && !localStorage.getItem(LS_SW)){
-    const banner = document.createElement('div');
-    banner.id = 'swPrompt';
-    banner.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:99999;'
-      + 'background:#1a1a2e;border:1px solid rgba(255,255,255,.15);'
-      + 'border-radius:10px;padding:12px 16px;display:flex;align-items:center;gap:12px;'
-      + 'font-size:12px;box-shadow:0 4px 24px rgba(0,0,0,.5);max-width:360px;width:90%;'
-      + 'backdrop-filter:blur(12px);color:#fff;';
-    banner.innerHTML = `
-      <span style="font-size:20px;">📥</span>
-      <span style="flex:1;line-height:1.4;">Vuoi usare questa dashboard <b>anche offline</b>? Salveremo le risorse in cache.</span>
-      <button id="swYes" style="background:#3db4f2;color:#000;border:none;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;">Sì, salva</button>
-      <button id="swNo" style="background:none;border:none;color:#fff;opacity:.5;cursor:pointer;font-size:18px;line-height:1;padding:0 2px;" title="No grazie">✕</button>`;
-    document.body.appendChild(banner);
-    function dismiss(install){
-      localStorage.setItem(LS_SW, install ? 'yes' : 'no');
-      banner.remove();
-      if(install) navigator.serviceWorker.register('/sw.js').catch(()=>{});
-    }
-    document.getElementById('swYes').addEventListener('click', () => dismiss(true));
-    document.getElementById('swNo').addEventListener('click',  () => dismiss(false));
-  } else if('serviceWorker' in navigator && localStorage.getItem(LS_SW) === 'yes'){
-    navigator.serviceWorker.register('/sw.js').catch(()=>{});
-  }
+  if('serviceWorker' in navigator && localStorage.getItem('dash_sw_asked') !== 'no') navigator.serviceWorker.register('./sw.js').catch(()=>{});
 
   /* ===================== CONFIG ===================== */
   // No worker needed - using free public APIs
@@ -138,8 +113,6 @@
       'settings': '• SETTINGS',
       'lang': 'Language',
       'lang-desc': 'Switch interface between English and Italian',
-      'complex': 'Advanced layout',
-      'complex-desc': 'Freely resize and drag widgets on a 12-column grid',
       'accent-color': 'Accent color',
       'accent-color-desc': 'Pick a custom color for buttons, borders and glows',
       'reset-color-title': 'Reset to default color',
@@ -173,14 +146,14 @@
         clock:'Live digital clock',
         weather:'Open-Meteo forecast, search any city',
         calendar:'Month view with saved events',
-        quote:'Random quote via QuoteSlate',
+        quote:'Random Kanye West quote',
         notes:'Quick scratchpad, auto-saved',
         crypto:'Live prices via CoinGecko',
         map:'Dark-theme map with your location',
         todo:'Checklist, auto-saved',
         timer:'Pomodoro 25/5 cycles',
         bookmarks:'Quick link grid, editable',
-        news:'Top stories from Hacker News',
+        news:'Stories from Hacker News',
         github:'GitHub user profile and stats',
         worldclock:'Multiple timezones at a glance',
         anilistrecent:'Anime aired in the last 7 days via AniList',
@@ -245,8 +218,6 @@
       'settings': '• IMPOSTAZIONI',
       'lang': 'Lingua',
       'lang-desc': 'Interfaccia in italiano o inglese',
-      'complex': 'Layout complesso',
-      'complex-desc': 'Ridimensiona e trascina liberamente i widget su una griglia a 12 colonne',
       'accent-color': 'Colore d\'accento',
       'accent-color-desc': 'Scegli un colore personalizzato per pulsanti, bordi e bagliori',
       'reset-color-title': 'Ripristina colore predefinito',
@@ -280,7 +251,7 @@
         clock:'Orologio digitale in tempo reale',
         weather:'Previsioni Open-Meteo, cerca qualsiasi città',
         calendar:'Vista mensile con eventi salvati',
-        quote:'Citazione casuale da QuoteSlate',
+        quote:'Citazione casuale di Kanye West',
         notes:'Blocco note rapido, salvataggio automatico',
         crypto:'Prezzi live da CoinGecko',
         map:'Mappa dark con la tua posizione',
@@ -368,14 +339,44 @@
     if(langSel) langSel.value = currentLang;
   }
 
-  function escapeHtml(s){
-    return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&','<':'<','>':'>','"':'"',"'":"'"}[c]));
+  const ESC = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+  function escapeHtml(s){ return String(s ?? '').replace(/[&<>"']/g, c => ESC[c]); }
+  function safeUrl(u){
+    u = String(u || '').trim();
+    if(!u) return '';
+    if(!/^([a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(u)) u = 'https://' + u;
+    try{ const p = new URL(u); return /^(https?|mailto):$/.test(p.protocol) ? u : ''; }catch(e){ return ''; }
+  }
+  // interval that dies with its widget and pauses in background tabs
+  function every(el, fn, ms){
+    const id = setInterval(() => { if(!el.isConnected) clearInterval(id); else if(!document.hidden) fn(); }, ms);
+  }
+  async function getJSON(url){
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+  // show the last answer instantly, refresh only when older than ttl
+  async function cached(key, ttl, load, paint, fail){
+    let hit = null;
+    try{ hit = JSON.parse(localStorage.getItem('dashc_' + key)); }catch(e){}
+    if(hit) paint(hit.v);
+    if(hit && Date.now() - hit.t < ttl) return;
+    try{
+      const v = await load();
+      paint(v);
+      try{ localStorage.setItem('dashc_' + key, JSON.stringify({ t: Date.now(), v })); }catch(e){}
+    }catch(e){ if(!hit) fail(); }
   }
 
   function loadLayout(){
     try{
       const raw = localStorage.getItem(LS_LAYOUT);
-      if(raw) return JSON.parse(raw).filter(w => w.type !== 'chatsimple' && w.type !== 'chatbyok');
+      if(raw) return JSON.parse(raw).filter(w => w.type !== 'chatsimple' && w.type !== 'chatbyok').map(w => {
+        // sizes saved by the removed advanced (12-column) layout
+        if(!/^[12]x[12]$/.test(w.size)){ const [c,r] = String(w.size).split('x').map(Number); w.size = (c >= 5 ? 2 : 1) + 'x' + (r >= 3 ? 2 : 1); }
+        return w;
+      });
     }catch(e){}
     return [
       { id: uid(), type:'clock',   size:'1x1' },
@@ -404,542 +405,90 @@
   /* ===================== CUSTOMIZER MODAL ===================== */
   const custBackdrop = document.getElementById('custBackdrop');
   const custModal = document.getElementById('custModal');
-  let currentCustWidget = null;
+  const DEFAULTS = {
+    bookmarks: [['GitHub','github.com'],['YouTube','youtube.com'],['Reddit','reddit.com'],['Hacker News','news.ycombinator.com'],['Wikipedia','wikipedia.org'],['MDN','developer.mozilla.org']].map(([name,u]) => ({ name, url:'https://' + u })),
+    crypto: [{id:'bitcoin',sym:'BTC'},{id:'ethereum',sym:'ETH'},{id:'solana',sym:'SOL'}],
+    worldclock: [{city:'NYC',tz:'America/New_York'},{city:'LON',tz:'Europe/London'},{city:'TYO',tz:'Asia/Tokyo'},{city:'SYD',tz:'Australia/Sydney'}],
+    habits: [{name:'Leggere'},{name:'Allenarsi'},{name:'Bere acqua'}]
+  };
+  const ZONES = Intl.supportedValuesOf ? ['UTC', ...Intl.supportedValuesOf('timeZone')] : ['UTC','Europe/Rome','Europe/London','America/New_York','Asia/Tokyo','Australia/Sydney'];
+  const NEWS = { topstories:'Hacker News · Top', beststories:'Hacker News · Best', newstories:'Hacker News · New', askstories:'Ask HN', showstories:'Show HN' };
+  const LISTS = {
+    bookmarks:  { add:'add-link',  fields:[['name','lbl-name'],['url','lbl-url']], clean: a => a.map(i => ({ url: safeUrl(i.url), name: String(i.name||'').trim() })).filter(i => i.url).map(i => ({ ...i, name: i.name && i.name !== 'Link' ? i.name : new URL(i.url).hostname || i.url })) },
+    crypto:     { add:'add-coin',  fields:[['id','lbl-coin-id'],['sym','lbl-sym']], clean: a => a.filter(i => i.id && i.id.trim()).map(i => ({ id: i.id.trim().toLowerCase(), sym: (i.sym || i.id).trim().toUpperCase() })) },
+    worldclock: { add:'add-zone',  fields:[['city','lbl-city'],['tz','lbl-tz', ZONES]], clean: a => a.filter(i => ZONES.includes(i.tz)).map(i => ({ tz: i.tz, city: (i.city||'').trim() || i.tz.split('/').pop().replace(/_/g,' ') })) },
+    habits:     { add:'add-habit', fields:[['name','lbl-habit-name']], clean: a => a.filter(i => i.name && i.name.trim()).map(i => ({ id: i.id || uid(), name: i.name.trim() })) }
+  };
+  const FORMS = {
+    weather: [['city','lbl-default-city']],
+    news:    [['source','lbl-source', Object.keys(NEWS)]],
+    github:  [['username','lbl-username']],
+    notes:   [['placeholder','lbl-placeholder']],
+    todo:    [['placeholder','lbl-placeholder']],
+    webpage: [['url','lbl-url'],['rememberNav','lbl-remember-nav','checkbox']]
+  };
+  function loadList(type, id){ const v = loadCfg(type, id, DEFAULTS[type]); return LISTS[type].clean(Array.isArray(v) ? v : DEFAULTS[type]); }
 
+  let editing = null; // { w, draft }
   function openCustomizer(w){
-    currentCustWidget = w;
-    const def = DEFS[w.type];
-    if(!def) return;
-
-    let html = '';
-    switch(w.type){
-      case 'bookmarks': html = renderBookmarksCustomizer(w); break;
-      case 'weather': html = renderWeatherCustomizer(w); break;
-      case 'crypto': html = renderCryptoCustomizer(w); break;
-      case 'news': html = renderNewsCustomizer(w); break;
-      case 'github': html = renderGithubCustomizer(w); break;
-      case 'worldclock': html = renderWorldClockCustomizer(w); break;
-      case 'notes': html = renderNotesCustomizer(w); break;
-      case 'todo': html = renderTodoCustomizer(w); break;
-      case 'webpage': html = renderWebpageCustomizer(w); break;
-      case 'habits': html = renderHabitsCustomizer(w); break;
-    }
-    if(!html) return;
-    custModal.innerHTML = html;
+    let draft;
+    if(LISTS[w.type]){
+      const raw = loadCfg(w.type, w.id, DEFAULTS[w.type]);
+      draft = LISTS[w.type].clean(raw.map(i => w.type === 'habits' ? { id: i.id || i.name, name: i.name } : { ...i }));
+    } else draft = { ...loadCfg(w.type, w.id, {}) };
+    editing = { w, draft };
+    paintCustomizer();
     custBackdrop.classList.add('open');
-    document.querySelectorAll('.leaflet-container').forEach(m => m.style.zIndex = '-1');
-    bindCustomizerEvents(w);
   }
-
-  function closeCustomizer(){
-    custBackdrop.classList.remove('open');
-    document.querySelectorAll('.leaflet-container').forEach(m => m.style.zIndex = '');
-    document.querySelectorAll('.map-container').forEach(c => {
-      if(c._leaflet_map) setTimeout(() => c._leaflet_map.invalidateSize(), 100);
-    });
-    currentCustWidget = null;
+  function control([key, label, kind], value, idx){
+    const attr = `data-k="${key}" data-i="${idx}" aria-label="${t(label)}"`;
+    if(Array.isArray(kind)) return `<select ${attr}>${kind.map(o => `<option value="${o}" ${o === value ? 'selected' : ''}>${NEWS[o] || o}</option>`).join('')}</select>`;
+    if(kind === 'checkbox') return `<input type="checkbox" ${attr} ${value ? 'checked' : ''}>`;
+    return `<input type="text" ${attr} value="${escapeHtml(value)}" placeholder="${t(label)}">`;
   }
-
-  function bindCustomizerEvents(w){
-    const type = w.type;
-    custModal.querySelectorAll('.cust-add').forEach(btn => btn.addEventListener('click', () => addCustomItem(type)));
-    custModal.querySelectorAll('.cust-actions .cust-save').forEach(btn => btn.addEventListener('click', () => saveCustomizer(type)));
-    custModal.querySelectorAll('.cust-actions .cust-cancel').forEach(btn => btn.addEventListener('click', closeCustomizer));
-    // drag to reorder for bookmarks
-    if(type === 'bookmarks'){
-      enableDragReorder(custModal.querySelector('.cust-list'), (items) => {
-        saveCfg('bookmarks', w.id, items);
-        // re-render the list with new order
-        const newHtml = renderBookmarksCustomizer(w);
-        custModal.innerHTML = newHtml;
-        bindCustomizerEvents(w);
-      });
-    }
-    if(type === 'worldclock'){
-      enableDragReorder(custModal.querySelector('.cust-list'), (items) => {
-        saveCfg('worldclock', w.id, items);
-        const newHtml = renderWorldClockCustomizer(w);
-        custModal.innerHTML = newHtml;
-        bindCustomizerEvents(w);
-      });
-    }
-    if(type === 'crypto'){
-      enableDragReorder(custModal.querySelector('.cust-list'), (items) => {
-        saveCfg('crypto', w.id, items);
-        const newHtml = renderCryptoCustomizer(w);
-        custModal.innerHTML = newHtml;
-        bindCustomizerEvents(w);
-      });
-    }
-    if(type === 'habits'){
-      enableDragReorder(custModal.querySelector('.cust-list'), (items) => {
-        saveCfg('habits', w.id, items);
-        const newHtml = renderHabitsCustomizer(w);
-        custModal.innerHTML = newHtml;
-        bindCustomizerEvents(w);
-      });
-    }
-    // delete buttons for list-based customizers
-    if(['bookmarks','worldclock','crypto','habits'].includes(type)){
-      custModal.querySelectorAll('.cust-del').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const list = custModal.querySelector('.cust-list');
-          const items = Array.from(list.querySelectorAll('.cust-item')).map(el => {
-            if(type === 'bookmarks'){
-              return { name: el.querySelector('.cust-name').value, url: el.querySelector('.cust-url').value };
-            } else if(type === 'worldclock'){
-              return { city: el.querySelector('.cust-city-input').value, tz: el.querySelector('.cust-tz-select').value };
-            } else if(type === 'crypto'){
-              return { id: el.querySelector('.cust-coin-id').value, sym: el.querySelector('.cust-coin-sym').value };
-            } else if(type === 'habits'){
-              return { name: el.querySelector('.cust-habit-name').value };
-            }
-          });
-          saveCfg(type, currentCustWidget.id, items);
-          const newHtml = (type === 'bookmarks' ? renderBookmarksCustomizer(w) :
-                          type === 'worldclock' ? renderWorldClockCustomizer(w) :
-                          type === 'habits' ? renderHabitsCustomizer(w) :
-                          renderCryptoCustomizer(w));
-          custModal.innerHTML = newHtml;
-          bindCustomizerEvents(w);
-        });
-      });
-    }
+  function paintCustomizer(){
+    const { w, draft } = editing, list = LISTS[w.type];
+    const main = list
+      ? `<div class="cust-list">${draft.map((it, i) => `<div class="cust-item"><div class="cust-fields">${list.fields.map(f => control(f, it[f[0]], i)).join('')}</div>
+          <button class="cust-del" data-act="up" data-i="${i}" aria-label="Up">↑</button><button class="cust-del" data-act="down" data-i="${i}" aria-label="Down">↓</button><button class="cust-del" data-act="del" data-i="${i}" aria-label="Delete">✕</button></div>`).join('')}</div>
+         <button class="cust-add" data-act="add">${t(list.add)}</button>`
+      : FORMS[w.type].map(f => `<div class="cust-field ${f[2] === 'checkbox' ? 'cust-field-row' : ''}"><label>${t(f[1])}</label>${control(f, draft[f[0]] ?? '', -1)}</div>`).join('');
+    custModal.innerHTML = `<h2>${t('cust-' + w.type + '-title')}</h2><div class="cust-sub">${t('cust-' + w.type + '-sub')}</div>${main}
+      <div class="cust-actions"><button class="cust-cancel" data-act="cancel">${t('cancel')}</button><button class="cust-save" data-act="save">${t('save')}</button></div>`;
   }
-
-  function enableDragReorder(listEl, onReorder){
-    if(!listEl) return;
-    let dragged = null;
-    listEl.querySelectorAll('.cust-item').forEach(item => {
-      item.draggable = true;
-      item.addEventListener('dragstart', e => {
-        dragged = item;
-        item.classList.add('dragging');
-        e.dataTransfer.effectAllowed = 'move';
-      });
-      item.addEventListener('dragend', () => {
-        item.classList.remove('dragging');
-        dragged = null;
-        listEl.querySelectorAll('.cust-item').forEach(i => i.classList.remove('drop-target'));
-      });
-      item.addEventListener('dragover', e => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        if(dragged && dragged !== item){
-          item.classList.add('drop-target');
-          const rect = item.getBoundingClientRect();
-          if(e.clientY < rect.top + rect.height / 2){
-            listEl.insertBefore(dragged, item);
-          } else {
-            listEl.insertBefore(dragged, item.nextSibling);
-          }
-        }
-      });
-      item.addEventListener('dragleave', () => item.classList.remove('drop-target'));
-      item.addEventListener('drop', e => {
-        e.preventDefault();
-        item.classList.remove('drop-target');
-        const items = Array.from(listEl.querySelectorAll('.cust-item')).map(el => {
-          if(currentCustWidget && currentCustWidget.type === 'bookmarks'){
-            return { name: el.querySelector('.cust-name').value, url: el.querySelector('.cust-url').value };
-          } else if(currentCustWidget && currentCustWidget.type === 'worldclock'){
-            return { city: el.querySelector('.cust-city-input').value, tz: el.querySelector('.cust-tz-select').value };
-          } else if(currentCustWidget && currentCustWidget.type === 'crypto'){
-            return { id: el.querySelector('.cust-coin-id').value, sym: el.querySelector('.cust-coin-sym').value };
-          } else if(currentCustWidget && currentCustWidget.type === 'habits'){
-            return { name: el.querySelector('.cust-habit-name').value };
-          }
-        });
-        onReorder(items);
-      });
-    });
-  }
-
-  // --- BOOKMARKS ---
-  function renderBookmarksCustomizer(w){
-    const cfg = loadCfg('bookmarks', w.id, [
-      { name:'GitHub',  url:'https://github.com' },
-      { name:'YouTube', url:'https://youtube.com' },
-      { name:'Reddit',  url:'https://reddit.com' },
-      { name:'Hacker News', url:'https://news.ycombinator.com' },
-      { name:'Wikipedia', url:'https://wikipedia.org' },
-      { name:'MDN',     url:'https://developer.mozilla.org' }
-    ]);
-    let itemsHtml = '';
-    if(cfg.length){
-      itemsHtml = cfg.map((it, i) => `
-        <div class="cust-item" draggable="true" data-i="${i}">
-          <span class="cust-handle">⋮⋮</span>
-          <div class="cust-fields">
-            <input type="text" class="cust-name" value="${escapeHtml(it.name)}" placeholder="${t('lbl-name')}">
-            <input type="text" class="cust-url" value="${escapeHtml(it.url)}" placeholder="${t('lbl-url')}">
-          </div>
-          <button class="cust-del" title="Delete" data-i="${i}">✕</button>
-        </div>`).join('');
-    } else {
-      itemsHtml = '<div class="cust-list-empty">' + t('cust-bookmarks-sub') + '</div>';
-    }
-    return `
-      <h2>${t('cust-bookmarks-title')}</h2>
-      <div class="cust-sub">${t('cust-bookmarks-sub')}</div>
-      <div class="cust-list">${itemsHtml}</div>
-      <button class="cust-add">${t('add-link')}</button>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  function addCustomItem(type){
-    if(type !== 'bookmarks' && type !== 'habits') return;
-    const list = custModal.querySelector('.cust-list');
-    const empty = list.querySelector('.cust-list-empty');
-    if(empty) empty.remove();
-    const idx = list.querySelectorAll('.cust-item').length;
-    const div = document.createElement('div');
-    div.className = 'cust-item';
-    div.draggable = true;
-    div.dataset.i = idx;
-    if(type === 'bookmarks'){
-      div.innerHTML = `
-        <span class="cust-handle">⋮⋮</span>
-        <div class="cust-fields">
-          <input type="text" class="cust-name" placeholder="${t('lbl-name')}">
-          <input type="text" class="cust-url" placeholder="${t('lbl-url')}" value="https://">
-        </div>
-        <button class="cust-del" title="Delete" data-i="${idx}">✕</button>`;
-    } else {
-      div.innerHTML = `
-        <span class="cust-handle">⋮⋮</span>
-        <div class="cust-fields" style="grid-template-columns: 1fr;">
-          <input type="text" class="cust-habit-name" placeholder="${t('lbl-habit-name')}">
-        </div>
-        <button class="cust-del" title="Delete" data-i="${idx}">✕</button>`;
-    }
-    list.appendChild(div);
-    // re-bind
-    bindCustomizerEvents(currentCustWidget);
-  }
-
-  function saveCustomizer(type){
-    if(type === 'weather'){
-      const city = custModal.querySelector('#custWeatherCity').value.trim();
-      saveCfg('weather', currentCustWidget.id, { city, lat: 0, lon: 0 });
-      closeCustomizer();
-      const widgetEl = document.querySelector(`[data-id="${currentCustWidget.id}"]`);
-      if(widgetEl){
-        const body = widgetEl.querySelector('.widget-body');
-        if(body){
-          body.innerHTML = '';
-          DEFS[type].build(body, currentCustWidget);
-        }
-      }
-      return;
-    }
-    if(type === 'news'){
-      const source = custModal.querySelector('#custNewsSource').value;
-      saveCfg('news', currentCustWidget.id, { source });
-      closeCustomizer();
-      const widgetEl = document.querySelector(`[data-id="${currentCustWidget.id}"]`);
-      if(widgetEl){
-        const body = widgetEl.querySelector('.widget-body');
-        if(body){
-          body.innerHTML = '';
-          DEFS[type].build(body, currentCustWidget);
-        }
-      }
-      return;
-    }
-    if(type === 'github'){
-      const username = custModal.querySelector('#custGhUser').value.trim();
-      saveCfg('github', currentCustWidget.id, { username });
-      closeCustomizer();
-      const widgetEl = document.querySelector(`[data-id="${currentCustWidget.id}"]`);
-      if(widgetEl){
-        const body = widgetEl.querySelector('.widget-body');
-        if(body){
-          body.innerHTML = '';
-          DEFS[type].build(body, currentCustWidget);
-        }
-      }
-      return;
-    }
-    if(type === 'notes'){
-      const placeholder = custModal.querySelector('#custNotesPlaceholder').value.trim() || 'Type a quick note…';
-      saveCfg('notes', currentCustWidget.id, { placeholder });
-      closeCustomizer();
-      const widgetEl = document.querySelector(`[data-id="${currentCustWidget.id}"]`);
-      if(widgetEl){
-        const body = widgetEl.querySelector('.widget-body');
-        if(body){
-          body.innerHTML = '';
-          DEFS[type].build(body, currentCustWidget);
-        }
-      }
-      return;
-    }
-    if(type === 'todo'){
-      const placeholder = custModal.querySelector('#custTodoPlaceholder').value.trim() || 'Add task…';
-      saveCfg('todo', currentCustWidget.id, { placeholder });
-      closeCustomizer();
-      const widgetEl = document.querySelector(`[data-id="${currentCustWidget.id}"]`);
-      if(widgetEl){
-        const body = widgetEl.querySelector('.widget-body');
-        if(body){
-          body.innerHTML = '';
-          DEFS[type].build(body, currentCustWidget);
-        }
-      }
-      return;
-    }
-    if(type === 'webpage'){
-      let url = custModal.querySelector('#custWebpageUrl').value.trim();
-      if(url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
-      const rememberNav = custModal.querySelector('#custWebpageRemember').checked;
-      const prevCfg = loadCfg('webpage', currentCustWidget.id, { url:'', rememberNav:false });
-      saveCfg('webpage', currentCustWidget.id, { url, rememberNav, lastUrl: rememberNav ? prevCfg.lastUrl : '' });
-      closeCustomizer();
-      const widgetEl = document.querySelector(`[data-id="${currentCustWidget.id}"]`);
-      if(widgetEl){
-        const body = widgetEl.querySelector('.widget-body');
-        if(body){
-          body.innerHTML = '';
-          DEFS[type].build(body, currentCustWidget);
-        }
-      }
-      return;
-    }
-
-    const list = custModal.querySelector('.cust-list');
-    if(!list) return;
-    const items = Array.from(list.querySelectorAll('.cust-item')).map(el => {
-      if(type === 'bookmarks'){
-        return { name: el.querySelector('.cust-name').value.trim() || 'Link', url: el.querySelector('.cust-url').value.trim() || 'https://' };
-      } else if(type === 'worldclock'){
-        return { city: el.querySelector('.cust-city-input').value.trim() || 'City', tz: el.querySelector('.cust-tz-select').value || 'UTC' };
-      } else if(type === 'crypto'){
-        return { id: el.querySelector('.cust-coin-id').value.trim() || 'bitcoin', sym: el.querySelector('.cust-coin-sym').value.trim() || 'BTC' };
-      } else if(type === 'habits'){
-        return { name: el.querySelector('.cust-habit-name').value.trim() || 'Habit' };
-      }
-    }).filter(it => it.name || it.url || it.city || it.id);
-    saveCfg(type, currentCustWidget.id, items);
-    closeCustomizer();
-    // re-render the widget body
-    const widgetEl = document.querySelector(`[data-id="${currentCustWidget.id}"]`);
-    if(widgetEl){
-      const body = widgetEl.querySelector('.widget-body');
-      if(body){
-        body.innerHTML = '';
-        DEFS[type].build(body, currentCustWidget);
-      }
-    }
-  }
-
-  // --- WEATHER ---
-  function renderWeatherCustomizer(w){
-    const cfg = loadCfg('weather', w.id, { city: '', lat: 0, lon: 0 });
-    return `
-      <h2>${t('cust-weather-title')}</h2>
-      <div class="cust-sub">${t('cust-weather-sub')}</div>
-      <div class="cust-field">
-        <label>${t('lbl-default-city')}</label>
-        <input type="text" id="custWeatherCity" value="${escapeHtml(cfg.city || '')}" placeholder="e.g. London, UK">
-      </div>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- CRYPTO ---
-  function renderCryptoCustomizer(w){
-    const cfg = loadCfg('crypto', w.id, [
-      { id:'bitcoin', sym:'BTC' },
-      { id:'ethereum', sym:'ETH' },
-      { id:'solana', sym:'SOL' }
-    ]);
-    let itemsHtml = cfg.map((it, i) => `
-      <div class="cust-item" draggable="true" data-i="${i}">
-        <span class="cust-handle">⋮⋮</span>
-        <div class="cust-fields" style="grid-template-columns: 1fr 60px;">
-          <input type="text" class="cust-coin-id" value="${escapeHtml(it.id)}" placeholder="${t('lbl-coin-id')}">
-          <input type="text" class="cust-coin-sym" value="${escapeHtml(it.sym)}" placeholder="${t('lbl-sym')}">
-        </div>
-        <button class="cust-del" title="Delete" data-i="${i}">✕</button>
-      </div>`).join('');
-    return `
-      <h2>${t('cust-crypto-title')}</h2>
-      <div class="cust-sub">${t('cust-crypto-sub')}</div>
-      <div class="cust-list">${itemsHtml}</div>
-      <button class="cust-add">${t('add-coin')}</button>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- NEWS ---
-  const NEWS_SOURCES = [
-    { id:'hackernews', name:'Hacker News', desc:'Tech & startup stories' },
-    { id:'reddit', name:'Reddit r/programming', desc:'Programming discussions' },
-    { id:'lobsters', name:'Lobste.rs', desc:'Computing focused' }
-  ];
-  function renderNewsCustomizer(w){
-    const cfg = loadCfg('news', w.id, { source: 'hackernews' });
-    const options = NEWS_SOURCES.map(s => `<option value="${s.id}" ${cfg.source===s.id?'selected':''}>${s.name} — ${s.desc}</option>`).join('');
-    return `
-      <h2>${t('cust-news-title')}</h2>
-      <div class="cust-sub">${t('cust-news-sub')}</div>
-      <div class="cust-field">
-        <label>${t('lbl-source')}</label>
-        <select id="custNewsSource">${options}</select>
-      </div>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- GITHUB ---
-  function renderGithubCustomizer(w){
-    const cfg = loadCfg('github', w.id, { username: '' });
-    return `
-      <h2>${t('cust-github-title')}</h2>
-      <div class="cust-sub">${t('cust-github-sub')}</div>
-      <div class="cust-field">
-        <label>${t('lbl-username')}</label>
-        <input type="text" id="custGhUser" value="${escapeHtml(cfg.username || '')}" placeholder="e.g. torvalds">
-      </div>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- WORLD CLOCK ---
-  const COMMON_TIMEZONES = [
-    'America/New_York','America/Chicago','America/Denver','America/Los_Angeles',
-    'America/Anchorage','Pacific/Honolulu',
-    'Europe/London','Europe/Paris','Europe/Berlin','Europe/Rome','Europe/Moscow',
-    'Asia/Dubai','Asia/Karachi','Asia/Kolkata','Asia/Bangkok','Asia/Singapore','Asia/Hong_Kong','Asia/Tokyo','Asia/Seoul','Asia/Shanghai',
-    'Australia/Sydney','Australia/Melbourne','Australia/Perth','Pacific/Auckland',
-    'UTC'
-  ];
-  function renderWorldClockCustomizer(w){
-    const cfg = loadCfg('worldclock', w.id, [
-      { city:'NYC', tz:'America/New_York' },
-      { city:'LON', tz:'Europe/London' },
-      { city:'TYO', tz:'Asia/Tokyo' },
-      { city:'SYD', tz:'Australia/Sydney' }
-    ]);
-    const tzOptions = COMMON_TIMEZONES.map(tz => `<option value="${tz}">${tz}</option>`).join('');
-    let itemsHtml = cfg.map((it, i) => `
-      <div class="cust-item" draggable="true" data-i="${i}">
-        <span class="cust-handle">⋮⋮</span>
-        <div class="cust-fields" style="grid-template-columns: 80px 1fr;">
-          <input type="text" class="cust-city-input" value="${escapeHtml(it.city)}" placeholder="${t('lbl-city')}">
-          <select class="cust-tz-select">${tzOptions}</select>
-        </div>
-        <button class="cust-del" title="Delete" data-i="${i}">✕</button>
-      </div>`).join('');
-    // set selected timezone
-    setTimeout(() => {
-      custModal.querySelectorAll('.cust-tz-select').forEach((sel, i) => {
-        if(cfg[i]) sel.value = cfg[i].tz;
-      });
-    }, 0);
-    return `
-      <h2>${t('cust-worldclock-title')}</h2>
-      <div class="cust-sub">${t('cust-worldclock-sub')}</div>
-      <div class="cust-list">${itemsHtml}</div>
-      <button class="cust-add">${t('add-zone')}</button>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- NOTES ---
-  function renderNotesCustomizer(w){
-    const cfg = loadCfg('notes', w.id, { placeholder: 'Type a quick note…' });
-    return `
-      <h2>${t('cust-notes-title')}</h2>
-      <div class="cust-sub">${t('cust-notes-sub')}</div>
-      <div class="cust-field">
-        <label>${t('lbl-placeholder')}</label>
-        <input type="text" id="custNotesPlaceholder" value="${escapeHtml(cfg.placeholder)}" placeholder="e.g. Scratchpad…">
-      </div>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- TODO ---
-  function renderTodoCustomizer(w){
-    const cfg = loadCfg('todo', w.id, { placeholder: 'Add task…' });
-    return `
-      <h2>${t('cust-todo-title')}</h2>
-      <div class="cust-sub">${t('cust-todo-sub')}</div>
-      <div class="cust-field">
-        <label>${t('lbl-placeholder')}</label>
-        <input type="text" id="custTodoPlaceholder" value="${escapeHtml(cfg.placeholder)}" placeholder="e.g. New task…">
-      </div>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- WEB PAGE ---
-  function renderWebpageCustomizer(w){
-    const cfg = loadCfg('webpage', w.id, { url:'', rememberNav:false });
-    return `
-      <h2>${t('cust-webpage-title')}</h2>
-      <div class="cust-sub">${t('cust-webpage-sub')}</div>
-      <div class="cust-field">
-        <label>${t('lbl-url')}</label>
-        <input type="text" id="custWebpageUrl" value="${escapeHtml(cfg.url || '')}" placeholder="${t('wp-placeholder')}">
-      </div>
-      <div class="cust-field cust-field-row">
-        <label>${t('lbl-remember-nav')}</label>
-        <input type="checkbox" id="custWebpageRemember" ${cfg.rememberNav ? 'checked' : ''}>
-      </div>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  // --- HABITS ---
-  function renderHabitsCustomizer(w){
-    const cfg = loadCfg('habits', w.id, [
-      { name:'Leggere' }, { name:'Allenarsi' }, { name:'Bere acqua' }
-    ]);
-    let itemsHtml = cfg.map((it, i) => `
-      <div class="cust-item" draggable="true" data-i="${i}">
-        <span class="cust-handle">⋮⋮</span>
-        <div class="cust-fields" style="grid-template-columns: 1fr;">
-          <input type="text" class="cust-habit-name" value="${escapeHtml(it.name)}" placeholder="${t('lbl-habit-name')}">
-        </div>
-        <button class="cust-del" title="Delete" data-i="${i}">✕</button>
-      </div>`).join('');
-    return `
-      <h2>${t('cust-habits-title')}</h2>
-      <div class="cust-sub">${t('cust-habits-sub')}</div>
-      <div class="cust-list">${itemsHtml}</div>
-      <button class="cust-add">${t('add-habit')}</button>
-      <div class="cust-actions">
-        <button class="cust-cancel">${t('cancel')}</button>
-        <button class="cust-save">${t('save')}</button>
-      </div>`;
-  }
-
-  /* ===================== CLOSE CUSTOMIZER ON BACKDROP CLICK ===================== */
-  custBackdrop.addEventListener('click', e => {
-    if(e.target === custBackdrop) closeCustomizer();
+  function closeCustomizer(){ custBackdrop.classList.remove('open'); editing = null; }
+  custModal.addEventListener('input', e => {
+    const k = e.target.dataset.k; if(!k || !editing) return;
+    const i = +e.target.dataset.i;
+    (i < 0 ? editing.draft : editing.draft[i])[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
   });
+  custModal.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]'); if(!b || !editing) return;
+    const { w, draft } = editing, act = b.dataset.act, i = +b.dataset.i;
+    if(act === 'cancel') return closeCustomizer();
+    if(act === 'save') return saveCustomizer();
+    if(act === 'add') draft.push(w.type === 'worldclock' ? { city:'', tz:'Europe/Rome' } : {});
+    if(act === 'del') draft.splice(i, 1);
+    const j = act === 'up' ? i - 1 : act === 'down' ? i + 1 : -1;
+    if(j >= 0 && j < draft.length) [draft[i], draft[j]] = [draft[j], draft[i]];
+    paintCustomizer();
+    if(act === 'add') custModal.querySelector('.cust-item:last-child input')?.focus();
+  });
+  custModal.addEventListener('keydown', e => { if(e.key === 'Enter' && e.target.tagName === 'INPUT') saveCustomizer(); });
+  function saveCustomizer(){
+    const { w, draft } = editing;
+    let data = LISTS[w.type] ? LISTS[w.type].clean(draft) : draft;
+    if(w.type === 'weather'){ data = { city: (draft.city || '').trim() }; localStorage.removeItem(LS_CITY); }
+    if(w.type === 'news') data.source = data.source || 'topstories';
+    if(w.type === 'github'){ data.username = (data.username || '').trim(); localStorage.removeItem(LS_GH); }
+    if(w.type === 'webpage'){ data.url = safeUrl(data.url); if(!data.rememberNav) data.lastUrl = ''; }
+    if((w.type === 'notes' || w.type === 'todo') && !data.placeholder) delete data.placeholder;
+    saveCfg(w.type, w.id, data);
+    closeCustomizer();
+    rebuild(w);
+    if(w.type === 'weather') rebuildType('map');
+  }
+  custBackdrop.addEventListener('click', e => { if(e.target === custBackdrop) closeCustomizer(); });
 
   let layout = loadLayout();
 
@@ -971,143 +520,82 @@
 
   /* ===================== RENDER GRID ===================== */
   const gridEl = document.getElementById('grid');
-
-  function renderGrid(){
-    gridEl.innerHTML = '';
-    layout.forEach(w => {
-      const def = DEFS[w.type];
-      if(!def) return;
-      const el = document.createElement('div');
-      el.className = 'widget w-' + w.size;
-      el.dataset.id = w.id;
-
-      const header = document.createElement('div');
-      header.className = 'widget-header';
-      header.draggable = true;
-      const title = widgetTitle(w.type);
-      const customizeBtn = def.customizable ? `<button class="icon-btn widget-cust-btn" title="${t('customize')}">⚙</button>` : '';
-      header.innerHTML = `
-        <span class="eyebrow"><span class="dot">•</span>${title}</span>
+  function rebuild(w){
+    const old = gridEl.querySelector(`[data-id="${w.id}"] > .widget-body`);
+    if(!old) return;
+    const body = document.createElement('div'); body.className = 'widget-body';
+    old.replaceWith(body);
+    DEFS[w.type].build(body, w);
+  }
+  function rebuildType(type){ layout.filter(w => w.type === type).forEach(rebuild); }
+  function createWidget(w){
+    const def = DEFS[w.type];
+    const el = document.createElement('div');
+    el.dataset.id = w.id;
+    el.innerHTML = `<div class="widget-header" draggable="true">
+        <span class="eyebrow"><span class="dot">•</span>${widgetTitle(w.type)}</span>
         <span class="widget-controls">
-          ${customizeBtn}
-          <button class="icon-btn resize-btn" title="Resize (cycle)">⤢</button>
-          <button class="icon-btn remove-btn" title="Remove">✕</button>
-        </span>`;
-      el.appendChild(header);
-
-      // customize button handler
-      if(def.customizable){
-        header.querySelector('.widget-cust-btn').addEventListener('click', (e) => {
-          e.stopPropagation();
-          openCustomizer(w);
-        });
-      }
-
-      const body = document.createElement('div');
-      body.className = 'widget-body';
-      el.appendChild(body);
-
-      // resize handles (complex mode)
-      ['nw','n','ne','e','se','s','sw','w'].forEach(dir => {
-        const h = document.createElement('div');
-        h.className = 'resize-handle ' + dir;
-        el.appendChild(h);
-      });
-
-      gridEl.appendChild(el);
-
-      // drag & drop reordering with visual ghost
-      header.addEventListener('dragstart', e=>{
-        e.dataTransfer.setData('text/plain', w.id);
-        e.dataTransfer.effectAllowed = 'move';
-        el.classList.add('dragging');
-        // create drag ghost
-        const ghost = el.cloneNode(true);
-        ghost.classList.add('drag-ghost');
-        ghost.style.position = 'absolute';
-        ghost.style.top = '-9999px';
-        ghost.style.width = el.offsetWidth + 'px';
-        ghost.style.height = el.offsetHeight + 'px';
-        document.body.appendChild(ghost);
-        e.dataTransfer.setDragImage(ghost, 0, 0);
-        setTimeout(() => ghost.remove(), 0);
-      });
-      header.addEventListener('dragend', ()=> {
-        el.classList.remove('dragging');
-        document.querySelectorAll('.widget.drop-target').forEach(w => w.classList.remove('drop-target'));
-      });
-      el.addEventListener('dragover', e=>{ e.preventDefault(); e.dataTransfer.dropEffect = 'move'; el.classList.add('drop-target'); });
-      el.addEventListener('dragleave', ()=> el.classList.remove('drop-target'));
-      el.addEventListener('drop', e=>{
-        e.preventDefault();
-        el.classList.remove('drop-target');
-        const sourceId = e.dataTransfer.getData('text/plain');
-        if(sourceId === w.id) return;
-        const from = layout.findIndex(x=>x.id===sourceId);
-        const to = layout.findIndex(x=>x.id===w.id);
-        if(from<0||to<0) return;
-        const [moved] = layout.splice(from,1);
-        layout.splice(to,0,moved);
-        saveLayout();
-        renderGrid();
-      });
-
-      header.querySelector('.remove-btn').addEventListener('click', ()=>{
-        layout = layout.filter(x=>x.id!==w.id);
-        saveLayout();
-        renderGrid();
-      });
-
-      header.querySelector('.resize-btn').addEventListener('click', ()=>{
-        const idx = SIZES.indexOf(w.size);
-        w.size = SIZES[(idx + 1) % SIZES.length];
-        saveLayout();
-        renderGrid();
-      });
-
-      // Complex mode: free resize via handles
-      el.querySelectorAll('.resize-handle').forEach(h => {
-        h.addEventListener('mousedown', startResize);
-      });
-      function startResize(e){
-        if(!document.body.classList.contains('complex-mode')) return;
-        e.preventDefault();
-        const dir = e.target.className.split(' ')[1];
-        const startX = e.clientX, startY = e.clientY;
-        const startCol = parseInt(w.size.split('x')[0]);
-        const startRow = parseInt(w.size.split('x')[1]);
-        el.classList.add('resizing');
-
-        function onMove(ev){
-          const dx = ev.clientX - startX;
-          const dy = ev.clientY - startY;
-          const cellW = gridEl.offsetWidth / 12;
-          const cellH = 80;
-          let cols = startCol, rows = startRow;
-          if(dir.includes('e')) cols = Math.max(1, Math.min(12, startCol + Math.round(dx / cellW)));
-          if(dir.includes('w')) cols = Math.max(1, Math.min(12, startCol - Math.round(dx / cellW)));
-          if(dir.includes('s')) rows = Math.max(1, Math.min(12, startRow + Math.round(dy / cellH)));
-          if(dir.includes('n')) rows = Math.max(1, Math.min(12, startRow - Math.round(dy / cellH)));
-          w.size = cols + 'x' + rows;
-          el.className = 'widget w-' + w.size + ' resizing';
-        }
-        function onUp(){
-          el.classList.remove('resizing');
-          saveLayout();
-          renderGrid();
-          document.removeEventListener('mousemove', onMove);
-          document.removeEventListener('mouseup', onUp);
-        }
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
-      }
-
-      def.build(body, w);
+          ${def.customizable ? `<button class="icon-btn" data-act="cust" title="${t('customize')}">⚙</button>` : ''}
+          <button class="icon-btn" data-act="size" title="Resize">⤢</button>
+          <button class="icon-btn" data-act="remove" title="Remove">✕</button>
+        </span></div><div class="widget-body"></div>`;
+    gridEl.appendChild(el);
+    def.build(el.lastElementChild, w);
+    return el;
+  }
+  // order is set with CSS so moving a widget never reloads its map or iframe
+  function renderGrid(fresh){
+    if(fresh) gridEl.innerHTML = '';
+    const ids = new Set(layout.map(w => w.id));
+    [...gridEl.children].forEach(el => { if(!ids.has(el.dataset.id)) el.remove(); });
+    layout.forEach((w, i) => {
+      if(!DEFS[w.type]) return;
+      const el = gridEl.querySelector(`[data-id="${w.id}"]`) || createWidget(w);
+      el.className = 'widget w-' + w.size;
+      el.style.order = i;
     });
-
-    if(layout.length===0){
-      gridEl.innerHTML = '<div class="empty-state" style="grid-column:1/-1; padding:60px 0;">' + t('no-widgets') + '</div>';
+    if(!layout.length) gridEl.innerHTML = `<div class="empty-state grid-empty">${t('no-widgets')}</div>`;
+  }
+  const widgetOf = node => layout.find(w => w.id === node.closest('.widget')?.dataset.id);
+  gridEl.addEventListener('click', e => {
+    const b = e.target.closest('.widget-header [data-act]'); if(!b) return;
+    const w = widgetOf(b); if(!w) return;
+    if(b.dataset.act === 'cust') return openCustomizer(w);
+    if(b.dataset.act === 'size'){ w.size = SIZES[(SIZES.indexOf(w.size) + 1) % SIZES.length]; }
+    else {
+      const at = layout.indexOf(w);
+      layout.splice(at, 1);
+      toast(currentLang === 'it' ? 'Widget rimosso' : 'Widget removed', currentLang === 'it' ? 'Annulla' : 'Undo', () => { layout.splice(at, 0, w); saveLayout(); renderGrid(); });
     }
+    saveLayout(); renderGrid();
+  });
+  let dragged = null;
+  gridEl.addEventListener('dragstart', e => {
+    if(!e.target.classList?.contains('widget-header')) return;
+    dragged = widgetOf(e.target);
+    e.dataTransfer.setData('text/plain', dragged.id);
+    e.dataTransfer.setDragImage(e.target.parentElement, 20, 20);
+  });
+  gridEl.addEventListener('dragover', e => { if(dragged && e.target.closest('.widget')) e.preventDefault(); });
+  gridEl.addEventListener('drop', e => {
+    const to = widgetOf(e.target);
+    if(!dragged || !to) return;
+    e.preventDefault();
+    if(to !== dragged){
+      const at = layout.indexOf(to);
+      layout.splice(layout.indexOf(dragged), 1);
+      layout.splice(at, 0, dragged);
+      saveLayout(); renderGrid();
+    }
+  });
+  gridEl.addEventListener('dragend', () => { dragged = null; });
+  function toast(msg, action, fn){
+    document.querySelector('.toast')?.remove();
+    const el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role','status');
+    el.innerHTML = `<span>${msg}</span><button>${action}</button>`;
+    el.querySelector('button').onclick = () => { fn(); el.remove(); };
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 5000);
   }
 
   /* ===================== CLOCK ===================== */
@@ -1121,7 +609,7 @@
       date.textContent = now.toLocaleDateString([], {weekday:'long', year:'numeric', month:'long', day:'numeric'}).toUpperCase();
     }
     tick();
-    setInterval(tick, 1000);
+    every(body, tick, 1000);
   }
 
   /* ===================== WEATHER ===================== */
@@ -1159,76 +647,62 @@
     const input = row.querySelector('input');
     const btn = row.querySelector('button');
 
-    async function fetchWeather(lat, lon, label, opts = {}){
-      try{
-        const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}`
-          + `&current=temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m`
-          + `&hourly=temperature_2m,weather_code&temperature_unit=celsius&forecast_days=1`;
-        const r = await fetch(url);
-        const d = await r.json();
-        const c = d.current;
-        main.innerHTML = `<div class="weather-temp">${Math.round(c.temperature_2m)}°</div><div class="weather-cond">${WMO[c.weather_code]||'—'}</div>`;
-        loc.textContent = label.toUpperCase();
-        sub.innerHTML = `<span>💧 ${c.relative_humidity_2m}%</span><span>💨 ${Math.round(c.wind_speed_10m)} km/h</span>`;
-        // Only pin a manually searched city; geolocation results stay
-        // ephemeral so the widget keeps following your actual position.
-        if(opts.persist) localStorage.setItem(LS_CITY, JSON.stringify({lat, lon, label, manual:true}));
-
-        // hourly forecast: next 7 hours
-        const hours = d.hourly?.time || [];
-        const temps = d.hourly?.temperature_2m || [];
-        const codes = d.hourly?.weather_code || [];
-        const now = new Date();
-        const slots = [];
-        for(let i = 0; i < hours.length && slots.length < 7; i++){
-          const h = new Date(hours[i]);
-          if(h <= now) continue;
-          slots.push({ h, t: Math.round(temps[i]), wc: codes[i] });
-        }
-        forecast.innerHTML = slots.map(s => {
-          const hr = s.h.getHours();
-          const lbl = hr === 12 ? '12pm' : hr === 0 ? '12am' : hr < 12 ? hr+'am' : (hr-12)+'pm';
-          return `<div class="wf-slot"><div class="wf-time">${lbl}</div><div class="wf-icon">${WMO_ICON[s.wc]||'—'}</div><div class="wf-temp">${s.t}°</div></div>`;
-        }).join('');
-      }catch(e){
-        main.innerHTML = `<div class="weather-cond">Couldn't load weather</div>`;
-      }
+    function show(d, label){
+      const c = d.current;
+      main.innerHTML = `<div class="weather-temp">${Math.round(c.temperature_2m)}°</div><div class="weather-cond">${WMO[c.weather_code]||'—'}</div>`;
+      loc.textContent = label.toUpperCase();
+      sub.innerHTML = `<span>💧 ${c.relative_humidity_2m}%</span><span>💨 ${Math.round(c.wind_speed_10m)} km/h</span>`;
+      forecast.innerHTML = d.hourly.time.map((time, i) => ({ time, i })).filter(h => h.time > c.time).slice(0, 7).map(({ time, i }) =>
+        `<div class="wf-slot"><div class="wf-time">${time.slice(11,13)}</div><div class="wf-icon">${WMO_ICON[d.hourly.weather_code[i]]||'—'}</div><div class="wf-temp">${Math.round(d.hourly.temperature_2m[i])}°</div></div>`).join('');
     }
-
+    function fetchWeather(lat, lon, label){
+      const load = () => getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m&hourly=temperature_2m,weather_code&timezone=auto&forecast_days=2`);
+      cached(`wx_${(+lat).toFixed(2)}_${(+lon).toFixed(2)}`, 600000, load, d => show(d, label), () => { main.innerHTML = `<div class="weather-cond">Couldn't load weather</div>`; });
+    }
     async function searchCity(name){
       try{
-        const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=1`);
-        const d = await r.json();
-        if(d.results && d.results.length){
-          const g = d.results[0];
-          const label = g.name + (g.country_code ? ', '+g.country_code : '');
-          fetchWeather(g.latitude, g.longitude, label, { persist:true });
-        } else {
-          loc.textContent = 'City not found';
-        }
+        const [city, cc] = name.split(',').map(s => s.trim());
+        const d = await getJSON(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=10&language=${currentLang}`);
+        const g = d.results?.find(r => cc && r.country_code === cc.toUpperCase()) || d.results?.[0];
+        if(!g){ loc.textContent = 'City not found'; return; }
+        const pin = { lat: g.latitude, lon: g.longitude, label: g.name + (g.country_code ? ', ' + g.country_code : '') };
+        saveCfg('weather', w.id, { city: pin.label, ...pin });
+        localStorage.setItem(LS_CITY, JSON.stringify({ ...pin, manual:true }));
+        fetchWeather(pin.lat, pin.lon, pin.label);
+        rebuildType('map');
       }catch(e){ loc.textContent = 'Search failed'; }
     }
+    const submit = () => { if(input.value.trim()) searchCity(input.value.trim()); };
+    btn.addEventListener('click', submit);
+    input.addEventListener('keydown', e => { if(e.key === 'Enter') submit(); });
 
-    btn.addEventListener('click', ()=>{ if(input.value.trim()) searchCity(input.value.trim()); });
-    input.addEventListener('keydown', e=>{ if(e.key==='Enter' && input.value.trim()) searchCity(input.value.trim()); });
-
-    // init priority: manually-pinned city > widget config default > shared live location > fallback
-    const saved = JSON.parse(localStorage.getItem(LS_CITY) || 'null');
-    const cfg = loadCfg('weather', w.id, { city: '', lat: 0, lon: 0 });
-    if(saved && saved.manual){
-      fetchWeather(saved.lat, saved.lon, saved.label);
-    } else if(cfg.city){
-      searchCity(cfg.city);
-    } else {
-      getSharedLocation().then(loc2 => {
-        if(loc2) fetchWeather(loc2.lat, loc2.lon, t('your-location'));
-        else searchCity('London');
-      });
-    }
+    const cfg = loadCfg('weather', w.id, { city: '' });
+    let saved = null; try{ saved = JSON.parse(localStorage.getItem(LS_CITY)); }catch(e){}
+    const auto = () => {
+      if(cfg.city && cfg.lat) fetchWeather(cfg.lat, cfg.lon, cfg.label);
+      else if(cfg.city) searchCity(cfg.city);
+      else if(saved?.manual) fetchWeather(saved.lat, saved.lon, saved.label);
+      else getSharedLocation().then(p => p ? fetchWeather(p.lat, p.lon, t('your-location')) : searchCity('London'));
+    };
+    auto();
+    every(body, auto, 900000);
   }
 
   /* ===================== MAP ===================== */
-  function buildMap(body, w){
+  let leafletReady = null;
+  function loadLeaflet(){
+    return leafletReady ||= new Promise((ok, ko) => {
+      const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; css.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY='; css.crossOrigin = '';
+      document.head.prepend(css);
+      const js = document.createElement('script'); js.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'; js.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo='; js.crossOrigin = '';
+      js.onload = ok; js.onerror = () => { leafletReady = null; js.remove(); ko(); };
+      document.head.appendChild(js);
+    });
+  }
+  function buildMap(body){
+    loadLeaflet().then(() => { if(body.isConnected) drawMap(body); }, () => { body.innerHTML = '<div class="empty-state">Map unavailable</div>'; });
+  }
+  function drawMap(body){
     const container = document.createElement('div');
     container.className = 'map-container';
     body.appendChild(container);
@@ -1238,16 +712,14 @@
       attributionControl: true
     }).setView([40, 0], 2);
 
-    // store ref for modal z-index management
-    container._leaflet_map = map;
+    new ResizeObserver(() => { if(container.isConnected) map.invalidateSize(); }).observe(container);
 
     // CARTO's free raster basemaps now require an API key (Aug 2026 policy
     // change) and watermark unauthenticated tiles. Standard OpenStreetMap
     // tiles stay keyless; a CSS filter (applied in style.css on
     // .map-container) recreates the dark look instead.
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-      subdomains: 'abc',
       maxZoom: 19
     }).addTo(map);
 
@@ -1273,8 +745,6 @@
       });
     }
 
-    // invalidate size after layout settles
-    setTimeout(() => map.invalidateSize(), 200);
   }
 
   /* ===================== CALENDAR (iOS-style) ===================== */
@@ -1290,18 +760,18 @@
     function render(){
       const y = view.getFullYear(), m = view.getMonth();
       const today = new Date();
-      head.innerHTML = `<button class="cal-nav" data-dir="-1">‹</button><span>${view.toLocaleDateString([], {month:'long', year:'numeric'}).toUpperCase()}</span><button class="cal-nav" data-dir="1">›</button>`;
+      head.innerHTML = `<button class="cal-nav" data-dir="-1">‹</button><span>${view.toLocaleDateString(currentLang, {month:'long', year:'numeric'}).toUpperCase()}</span><button class="cal-nav" data-dir="1">›</button>`;
       head.querySelectorAll('.cal-nav').forEach(b=> b.addEventListener('click', ()=>{
         view = new Date(y, m + parseInt(b.dataset.dir), 1);
         render();
       }));
 
       grid.innerHTML = '';
-      ['S','M','T','W','T','F','S'].forEach(d=>{
+      ['M','T','W','T','F','S','S'].forEach(d=>{
         const el = document.createElement('div'); el.className='cal-dow'; el.textContent=d; grid.appendChild(el);
       });
 
-      const firstDay = new Date(y, m, 1).getDay();
+      const firstDay = (new Date(y, m, 1).getDay() + 6) % 7;
       const daysInMonth = new Date(y, m+1, 0).getDate();
       const todayStr = today.toDateString();
       const ev = events();
@@ -1311,7 +781,7 @@
       }
       for(let d=1; d<=daysInMonth; d++){
         const dateObj = new Date(y,m,d);
-        const key = dateObj.toISOString().slice(0,10);
+        const key = todayKey(dateObj);
         const cell = document.createElement('div');
         cell.className = 'cal-day' + (dateObj.toDateString()===todayStr ? ' today' : '');
         const num = document.createElement('div'); num.className='cal-day-num'; num.textContent=d;
@@ -1323,22 +793,21 @@
           cell.title = ev[key];
         }
         cell.addEventListener('click', ()=>{
-          const existing = ev[key] || '';
-          const text = prompt(`Event for ${dateObj.toDateString()}:`, existing);
-          if(text === null) return;
-          const evNow = events();
-          if(text.trim()==='') delete evNow[key]; else evNow[key] = text.trim();
-          saveEvents(evNow);
-          render();
+          body.querySelector('.cal-edit')?.remove();
+          const box = document.createElement('input');
+          box.className = 'cal-edit'; box.value = ev[key] || ''; box.placeholder = dateObj.toLocaleDateString(currentLang) + ' · Enter ↵';
+          box.addEventListener('keydown', e => {
+            if(e.key === 'Escape') box.remove();
+            if(e.key !== 'Enter') return;
+            const now = events(), text = box.value.trim();
+            if(text) now[key] = text; else delete now[key];
+            saveEvents(now); box.remove(); render();
+          });
+          body.appendChild(box); box.focus();
         });
         grid.appendChild(cell);
       }
 
-      // scroll to today if current month
-      if(y === today.getFullYear() && m === today.getMonth()){
-        const todayEl = grid.querySelector('.today');
-        if(todayEl) setTimeout(() => todayEl.scrollIntoView({ block:'center', behavior:'smooth' }), 50);
-      }
     }
     render();
   }
@@ -1375,13 +844,9 @@
     const key = LS_NOTES + w.id;
     const area = document.createElement('textarea');
     area.className='notes-area';
-    area.placeholder = cfg.placeholder;
+    area.placeholder = cfg.placeholder || 'Type a quick note…';
     area.value = localStorage.getItem(key) || '';
-    let t;
-    area.addEventListener('input', ()=>{
-      clearTimeout(t);
-      t = setTimeout(()=> localStorage.setItem(key, area.value), 300);
-    });
+    area.addEventListener('input', () => localStorage.setItem(key, area.value));
     body.appendChild(area);
   }
 
@@ -1389,28 +854,18 @@
   function buildCrypto(body, w){
     const list = document.createElement('div'); list.style.marginTop='auto';
     body.appendChild(list);
-    const cfg = loadCfg('crypto', w.id, [
-      {id:'bitcoin', sym:'BTC'}, {id:'ethereum', sym:'ETH'}, {id:'solana', sym:'SOL'}
-    ]);
-    const coins = cfg;
-    async function fetchPrices(){
-      try{
-        const ids = coins.map(c=>c.id).join(',');
-        const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true`);
-        const d = await r.json();
-        list.innerHTML = coins.map(c=>{
-          const p = d[c.id];
-          if(!p) return '';
-          const change = p.usd_24h_change || 0;
-          const cls = change>=0 ? 'crypto-up' : 'crypto-down';
-          return `<div class="crypto-row"><span class="crypto-sym">${c.sym}</span><span class="crypto-price">$${p.usd.toLocaleString(undefined,{maximumFractionDigits: p.usd<10?4:2})} <span class="${cls}">${change>=0?'+':''}${change.toFixed(1)}%</span></span></div>`;
-        }).join('');
-      }catch(e){
-        list.innerHTML = '<div class="empty-state">Could not load prices</div>';
-      }
-    }
+    const coins = loadList('crypto', w.id);
+    const ids = coins.map(c => c.id).join(',');
+    const fetchPrices = () => cached('cr_' + ids, 55000,
+      () => getJSON(`https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd&include_24hr_change=true`),
+      d => { list.innerHTML = coins.map(c => {
+        const p = d[c.id]; if(!p) return '';
+        const ch = p.usd_24h_change || 0;
+        return `<div class="crypto-row"><span class="crypto-sym">${escapeHtml(c.sym)}</span><span class="crypto-price">$${p.usd.toLocaleString(undefined,{maximumFractionDigits: p.usd<10?4:2})} <span class="${ch>=0?'crypto-up':'crypto-down'}">${ch>=0?'+':''}${ch.toFixed(1)}%</span></span></div>`;
+      }).join(''); },
+      () => { list.innerHTML = '<div class="empty-state">Could not load prices</div>'; });
     fetchPrices();
-    setInterval(fetchPrices, 60000);
+    every(body, fetchPrices, 60000);
   }
 
   /* ===================== TODO ===================== */
@@ -1418,7 +873,7 @@
     const cfg = loadCfg('todo', w.id, { placeholder: 'Add task…' });
     const key = LS_TODO + w.id;
     const inputRow = document.createElement('div'); inputRow.className='todo-input-row';
-    inputRow.innerHTML = `<input type="text" placeholder="${cfg.placeholder}"><button>Add</button>`;
+    inputRow.innerHTML = `<input type="text" placeholder="${escapeHtml(cfg.placeholder || 'Add task…')}"><button>Add</button>`;
     const list = document.createElement('div'); list.className='todo-list';
     body.appendChild(inputRow); body.appendChild(list);
 
@@ -1477,7 +932,7 @@
     let mode = 'work'; // 'work' | 'break'
     let remaining = 25 * 60;
     let running = false;
-    let interval = null;
+    let interval = null, endAt = 0;
 
     const modeEl = document.createElement('div'); modeEl.className = 'timer-mode work';
     const display = document.createElement('div'); display.className = 'timer-display';
@@ -1500,10 +955,11 @@
       ctrls.querySelector('[data-act="start"]').textContent = running ? 'Pause' : (remaining === (mode==='work'?25*60:5*60) ? 'Start' : 'Resume');
     }
     function tick(){
-      if(remaining > 0){ remaining--; paint(); }
+      if(!body.isConnected){ clearInterval(interval); return; }
+      remaining = Math.max(0, Math.round((endAt - Date.now()) / 1000));
+      if(remaining > 0) paint();
       else {
         clearInterval(interval); running = false;
-        try { new AudioContext().resume(); } catch(e){}
         // simple beep via oscillator
         try {
           const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -1521,7 +977,7 @@
       const a = e.target.dataset.act;
       if(a === 'start'){
         if(running){ clearInterval(interval); running = false; }
-        else { interval = setInterval(tick, 1000); running = true; }
+        else { endAt = Date.now() + remaining * 1000; interval = setInterval(tick, 500); running = true; }
         paint();
       } else if(a === 'reset'){
         clearInterval(interval); running = false;
@@ -1542,27 +998,15 @@
     const grid = document.createElement('div'); grid.className = 'bookmarks-grid';
     body.appendChild(grid);
 
-    function load(){
-      const cfg = loadCfg('bookmarks', w.id, [
-        { name:'GitHub',  url:'https://github.com' },
-        { name:'YouTube', url:'https://youtube.com' },
-        { name:'Reddit',  url:'https://reddit.com' },
-        { name:'Hacker News', url:'https://news.ycombinator.com' },
-        { name:'Wikipedia', url:'https://wikipedia.org' },
-        { name:'MDN',     url:'https://developer.mozilla.org' }
-      ]);
-      return cfg;
-    }
-
     function favicon(url){
       try { return 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(new URL(url).hostname) + '&sz=32'; }
       catch(e){ return ''; }
     }
 
     function render(){
-      const items = load();
+      const items = loadList('bookmarks', w.id);
       grid.innerHTML = items.map(it => `
-        <a class="bookmark-item" href="${it.url}" target="_blank" rel="noopener">
+        <a class="bookmark-item" href="${escapeHtml(it.url)}" target="_blank" rel="noopener">
           <span class="bm-icon"><img src="${favicon(it.url)}" alt="" width="12" height="12" style="border-radius:2px;" onerror="this.style.display='none'"></span>
           <span class="bm-name">${escapeHtml(it.name)}</span>
         </a>
@@ -1574,75 +1018,22 @@
 
 /* ===================== NEWS (Hacker News) ===================== */
   function buildNews(body, w){
-    const cfg = loadCfg('news', w.id, { source: 'hackernews' });
+    const saved = loadCfg('news', w.id, {}).source;
+    const source = NEWS[saved] ? saved : 'topstories';
     const list = document.createElement('div'); list.className = 'news-list';
     list.innerHTML = '<div class="empty-state">Loading…</div>';
     body.appendChild(list);
-
-    async function fetchNews(){
-      try {
-        let url = 'https://hacker-news.firebaseio.com/v0/topstories.json';
-        if(cfg.source === 'reddit'){
-          url = 'https://www.reddit.com/r/programming/hot.json?limit=20';
-        } else if(cfg.source === 'lobsters'){
-          url = 'https://lobste.rs/hottest.json';
-        }
-        
-        if(cfg.source === 'reddit'){
-          const r = await fetch(url);
-          const d = await r.json();
-          const top = d.data?.children?.slice(0, 8) || [];
-          const stories = top.map(c => c.data);
-          list.innerHTML = stories.filter(Boolean).map(s => `
-            <a class="news-item" href="https://reddit.com${s.permalink}" target="_blank" rel="noopener">
-              <div class="news-title">${escapeHtml(s.title)}</div>
-              <div class="news-meta">
-                <span>▲ ${s.score}</span>
-                <span>by u/${s.author}</span>
-                <span>💬 ${s.num_comments || 0}</span>
-              </div>
-            </a>
-          `).join('');
-        } else if(cfg.source === 'lobsters'){
-          const r = await fetch(url);
-          const d = await r.json();
-          const top = d.slice(0, 8);
-          list.innerHTML = top.map(s => `
-            <a class="news-item" href="${s.url || 'https://lobste.rs/s/'+s.short_id}" target="_blank" rel="noopener">
-              <div class="news-title">${escapeHtml(s.title)}</div>
-              <div class="news-meta">
-                <span>▲ ${s.score}</span>
-                <span>by ${s.user}</span>
-                <span>💬 ${s.comment_count || 0}</span>
-              </div>
-            </a>
-          `).join('');
-        } else {
-          // hackernews
-          const idsRes = await fetch(url);
-          const ids = await idsRes.json();
-          const top = ids.slice(0, 8);
-          const stories = await Promise.all(top.map(id =>
-            fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`).then(r => r.json())
-          ));
-          list.innerHTML = stories.filter(Boolean).map(s => `
-            <a class="news-item" href="${s.url || 'https://news.ycombinator.com/item?id='+s.id}" target="_blank" rel="noopener">
-              <div class="news-title">${escapeHtml(s.title)}</div>
-              <div class="news-meta">
-                <span>▲ ${s.score}</span>
-                <span>by ${s.by}</span>
-                <span>💬 ${s.descendants || 0}</span>
-              </div>
-            </a>
-          `).join('');
-        }
-} catch(e) {
-        list.innerHTML = '<div class="empty-state">Could not load news</div>';
-      }
-    }
-    function escapeHtml(s){ return (s||'').replace(/[&<>"']/g, c => ({'&':'&','<':'<','>':'>','"':'"',"'":"'"}[c])); }
+    const HN = 'https://hacker-news.firebaseio.com/v0/';
+    const fetchNews = () => cached('news_' + source, 240000,
+      async () => Promise.all((await getJSON(HN + source + '.json')).slice(0, 8).map(id => getJSON(`${HN}item/${id}.json`))),
+      stories => { list.innerHTML = stories.filter(Boolean).map(s => `
+        <a class="news-item" href="${escapeHtml(s.url || 'https://news.ycombinator.com/item?id=' + s.id)}" target="_blank" rel="noopener">
+          <div class="news-title">${escapeHtml(s.title)}</div>
+          <div class="news-meta"><span>▲ ${s.score}</span><span>by ${escapeHtml(s.by)}</span><span>💬 ${s.descendants || 0}</span></div>
+        </a>`).join(''); },
+      () => { list.innerHTML = '<div class="empty-state">Could not load news</div>'; });
     fetchNews();
-    setInterval(fetchNews, 5 * 60 * 1000);
+    every(body, fetchNews, 300000);
   }
 
   /* ===================== GITHUB ===================== */
@@ -1655,7 +1046,7 @@
     const stats = document.createElement('div'); stats.className = 'gh-stats';
     body.appendChild(inputRow); body.appendChild(profile); body.appendChild(bio); body.appendChild(stats);
 
-    const saved = JSON.parse(localStorage.getItem(LS_GH) || 'null');
+    let saved = null; try{ saved = JSON.parse(localStorage.getItem(LS_GH)); }catch(e){}
 
     async function loadUser(username){
       try {
@@ -1665,7 +1056,7 @@
         profile.innerHTML = `
           <img class="gh-avatar" src="${d.avatar_url}" alt="">
           <div>
-            <div class="gh-name">${d.name || d.login}</div>
+            <div class="gh-name">${escapeHtml(d.name || d.login)}</div>
             <div class="gh-login">@${d.login}</div>
           </div>
         `;
@@ -1675,7 +1066,7 @@
           <span><strong>${d.followers}</strong> followers</span>
           <span><strong>${d.following}</strong> following</span>
         `;
-        localStorage.setItem(LS_GH, JSON.stringify(d.login));
+        saveCfg('github', w.id, { username: d.login });
       } catch(e){
         profile.innerHTML = '';
         bio.textContent = e.message;
@@ -1688,30 +1079,23 @@
     btn.addEventListener('click', () => { if(input.value.trim()) loadUser(input.value.trim()); });
     input.addEventListener('keydown', e => { if(e.key==='Enter' && input.value.trim()) loadUser(input.value.trim()); });
 
-    if(saved) loadUser(saved);
-    else if(cfg.username) loadUser(cfg.username);
+    if(cfg.username || saved) loadUser(cfg.username || saved);
   }
 
   /* ===================== WORLD CLOCK ===================== */
   function buildWorldClock(body, w){
-    const cfg = loadCfg('worldclock', w.id, [
-      { city:'NYC', tz:'America/New_York' },
-      { city:'LON', tz:'Europe/London' },
-      { city:'TYO', tz:'Asia/Tokyo' },
-      { city:'SYD', tz:'Australia/Sydney' }
-    ]);
-    const zones = cfg;
+    const zones = loadList('worldclock', w.id);
     const grid = document.createElement('div'); grid.className = 'wc-grid';
     body.appendChild(grid);
 
     function paint(){
       grid.innerHTML = zones.map(z => {
         const t = new Date().toLocaleTimeString('en-US', { timeZone: z.tz, hour:'2-digit', minute:'2-digit', hour12:false });
-        return `<div class="wc-item"><div class="wc-city">${z.city}</div><div class="wc-time">${t}</div></div>`;
+        return `<div class="wc-item"><div class="wc-city">${escapeHtml(z.city)}</div><div class="wc-time">${t}</div></div>`;
       }).join('');
     }
     paint();
-    setInterval(paint, 1000);
+    every(body, paint, 1000);
   }
 
   /* ===================== WEB PAGE (mini browser) ===================== */
@@ -1798,12 +1182,10 @@
     try{ return JSON.parse(localStorage.getItem(habitDataKey(id)) || '{}'); }catch(e){ return {}; }
   }
   function saveHabitData(id, data){ localStorage.setItem(habitDataKey(id), JSON.stringify(data)); }
-  function todayKey(d = new Date()){ return d.toISOString().slice(0,10); }
+  function todayKey(d = new Date()){ return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0,10); }
 
   function buildHabits(body, w){
-    const cfg = loadCfg('habits', w.id, [
-      { name:'Leggere' }, { name:'Allenarsi' }, { name:'Bere acqua' }
-    ]);
+    const cfg = loadCfg('habits', w.id, DEFAULTS.habits).filter(h => h.name?.trim());
     const data = loadHabitData(w.id); // { habitName: { 'YYYY-MM-DD': true } }
     const DAYS = 35; // 5 weeks, GitHub-contributions style
 
@@ -1824,7 +1206,7 @@
       const days = dateRange();
       const today = todayKey();
       wrap.innerHTML = cfg.map(h => {
-        const rec = data[h.name] || {};
+        const rec = data[h.id || h.name] || {};
         const streak = days.slice().reverse().reduce((acc, day, idx) => {
           if(acc.broken) return acc;
           if(rec[day]) acc.count++;
@@ -1833,7 +1215,7 @@
         }, { count:0, broken:false }).count;
         const cells = days.map(day => {
           const on = !!rec[day];
-          return `<span class="habit-cell${on?' on':''}${day===today?' today':''}" data-habit="${escapeHtml(h.name)}" data-day="${day}" title="${day}"></span>`;
+          return `<span class="habit-cell${on?' on':''}${day===today?' today':''}" data-habit="${escapeHtml(h.id || h.name)}" data-day="${day}" title="${day}"></span>`;
         }).join('');
         return `
           <div class="habit-row">
@@ -1891,10 +1273,6 @@
     return d.data;
   }
 
-  function aniListLoginBtn(clientId){
-    return `<a class="al-login-btn" href="https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(clientId)}&response_type=token" target="_self">▶ Login con AniList</a>`;
-  }
-
   // Shared login UI shown when no token
   function renderAniListAuth(body, clientIdKey){
     const savedId = localStorage.getItem(clientIdKey)||'';
@@ -1904,7 +1282,7 @@
         <p class="al-auth-hint">Inserisci il tuo Client ID dall’app AniList (<a href="https://anilist.co/settings/developer" target="_blank">settings/developer</a>), poi clicca Login.</p>
         <input class="al-client-input" type="text" placeholder="Client ID" value="${escapeHtml(savedId)}">
         <button class="al-go-btn">Login →</button>
-        <div class="al-auth-note">Imposta Redirect URL su <code>https://anilist.co/api/v2/oauth/pin</code> nella tua app AniList se usi il PIN flow, oppure metti l’URL del tuo sito.</div>
+        <div class="al-auth-note">Nella tua app AniList imposta come Redirect URL <code>${escapeHtml(location.origin + location.pathname)}</code>.</div>
       </div>`;
     body.querySelector('.al-go-btn').addEventListener('click', ()=>{
       const id = body.querySelector('.al-client-input').value.trim();
@@ -2127,7 +1505,7 @@
         const byStatus = {};
         allLists.forEach(list=>{
           const s = list.status||list.name;
-          byStatus[s] = list.entries||[];
+          byStatus[s] = (byStatus[s]||[]).concat(list.entries||[]);
         });
 
         let activeTab = 'CURRENT';
@@ -2221,13 +1599,13 @@
             const saveBtn = editPanel.querySelector('.al-ep-save');
             saveBtn.disabled = true; saveBtn.textContent = 'Saving…';
             try{
-              const MUT = `mutation($id:Int,$mediaId:Int,$progress:Int,$status:MediaListStatus,$score:Float){
-                SaveMediaListEntry(id:$id,mediaId:$mediaId,progress:$progress,status:$status,score:$score){ id progress status score }
+              const MUT = `mutation($id:Int,$mediaId:Int,$progress:Int,$status:MediaListStatus,$scoreRaw:Int){
+                SaveMediaListEntry(id:$id,mediaId:$mediaId,progress:$progress,status:$status,scoreRaw:$scoreRaw){ id progress status score }
               }`;
               const newProgress = parseInt(numEl.value)||0;
               const newStatus   = statusEl.value;
-              const newScore    = parseFloat(scoreEl.value)||0;
-              await aniGQL(MUT,{id:entry.id,mediaId:entry.mediaId,progress:newProgress,status:newStatus,score:newScore},token);
+              const newScore    = Math.max(0, Math.min(100, Math.round(scoreEl.value)||0));
+              await aniGQL(MUT,{id:entry.id,mediaId:entry.mediaId,progress:newProgress,status:newStatus,scoreRaw:newScore},token);
               // Toggle favourite if changed
               if(favState !== isFav){
                 const FAV_MUT = `mutation($id:Int){ ToggleFavourite(animeId:$id){ anime{ nodes{ id } } } }`;
@@ -2336,19 +1714,12 @@
   const settingsBackdrop = document.getElementById('settingsBackdrop');
   const choiceList = document.getElementById('choiceList');
 
-  function openModal(backdrop){
-    backdrop.classList.add('open');
-    // hide map tiles behind modals
-    document.querySelectorAll('.leaflet-container').forEach(m => m.style.zIndex = '-1');
-  }
-  function closeModal(backdrop){
-    backdrop.classList.remove('open');
-    document.querySelectorAll('.leaflet-container').forEach(m => m.style.zIndex = '');
-    // re-invalidate map sizes
-    document.querySelectorAll('.map-container').forEach(c => {
-      if(c._leaflet_map) setTimeout(() => c._leaflet_map.invalidateSize(), 100);
-    });
-  }
+  function openModal(backdrop){ backdrop.classList.add('open'); }
+  function closeModal(backdrop){ backdrop.classList.remove('open'); }
+  window.addEventListener('keydown', e => {
+    if(e.key === 'Escape'){ closeModal(modalBackdrop); closeModal(settingsBackdrop); closeCustomizer(); }
+    if(e.key === '/' && !e.target.closest('input,textarea,select')){ e.preventDefault(); searchInput.focus(); }
+  });
 
   document.getElementById('addBtn').addEventListener('click', ()=>{
     choiceList.innerHTML = Object.entries(DEFS).map(([key, def])=>`
@@ -2372,21 +1743,9 @@
 
   // Settings
   const settingsBtn = document.getElementById('settingsBtn');
-  settingsBtn.addEventListener('click', ()=>{
-    const isComplex = document.body.classList.contains('complex-mode');
-    complexToggle.classList.toggle('on', isComplex);
-    openModal(settingsBackdrop);
-  });
+  settingsBtn.addEventListener('click', ()=> openModal(settingsBackdrop));
   document.getElementById('settingsClose').addEventListener('click', ()=> closeModal(settingsBackdrop));
   settingsBackdrop.addEventListener('click', e=>{ if(e.target===settingsBackdrop) closeModal(settingsBackdrop); });
-
-  const complexToggle = document.getElementById('complexToggle');
-  complexToggle.addEventListener('click', ()=>{
-    complexToggle.classList.toggle('on');
-    document.body.classList.toggle('complex-mode');
-    localStorage.setItem('dash_complex', document.body.classList.contains('complex-mode') ? '1' : '0');
-    renderGrid();
-  });
 
   // Language selector
   const langSelect = document.getElementById('langSelect');
@@ -2396,7 +1755,7 @@
       currentLang = langSelect.value;
       localStorage.setItem(LS_LANG, currentLang);
       applyI18n();
-      renderGrid();
+      renderGrid(true);
     });
   }
 
@@ -2458,11 +1817,7 @@
     });
   }
 
-  // restore complex mode
-  if(localStorage.getItem('dash_complex') === '1'){
-    document.body.classList.add('complex-mode');
-    complexToggle.classList.add('on');
-  }
+  localStorage.removeItem('dash_complex');
 
   document.getElementById('resetLayout').addEventListener('click', ()=>{
     if(!confirm('Reset layout to default?')) return;
@@ -2474,24 +1829,15 @@
 
   document.getElementById('clearAll').addEventListener('click', ()=>{
     if(!confirm('Clear all notes, todos, events, bookmarks, and city data?')) return;
-    const keys = Object.keys(localStorage).filter(k => k.startsWith('dash_'));
-    keys.forEach(k => localStorage.removeItem(k));
-    applyAccentColor(DEFAULT_ACCENT);
-    applyCustomBg('');
-    if(accentColorInput) accentColorInput.value = DEFAULT_ACCENT;
-    if(customBgInput) customBgInput.value = '';
-    if(bgOpacityInput) bgOpacityInput.value = DEFAULT_BG_OPACITY;
-    if(bgOpacityValue) bgOpacityValue.textContent = DEFAULT_BG_OPACITY + '%';
-    layout = loadLayout();
-    renderGrid();
-    closeModal(settingsBackdrop);
+    Object.keys(localStorage).filter(k => /^dashc?_/.test(k)).forEach(k => localStorage.removeItem(k));
+    location.reload();
   });
 
   /* ===================== EXPORT / IMPORT ===================== */
   document.getElementById('exportData').addEventListener('click', () => {
     const dump = {};
     Object.keys(localStorage).forEach(k => {
-      if(k.startsWith('dash_')) dump[k] = localStorage.getItem(k);
+      if(k.startsWith('dash_') && k !== 'dash_anilist_token') dump[k] = localStorage.getItem(k);
     });
     const payload = { app:'DASH', version:1, exportedAt: new Date().toISOString(), data: dump };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type:'application/json' });
@@ -2514,10 +1860,10 @@
     reader.onload = () => {
       try {
         const payload = JSON.parse(reader.result);
-        if(!payload || payload.app !== 'DASH' || typeof payload.data !== 'object') throw new Error('bad format');
+        if(!payload || payload.app !== 'DASH' || !payload.data || typeof payload.data !== 'object') throw new Error('bad format');
         if(!confirm(t('import-confirm'))) return;
-        Object.keys(localStorage).filter(k => k.startsWith('dash_')).forEach(k => localStorage.removeItem(k));
-        Object.entries(payload.data).forEach(([k, v]) => localStorage.setItem(k, v));
+        Object.keys(localStorage).filter(k => k.startsWith('dash_') && k !== 'dash_anilist_token').forEach(k => localStorage.removeItem(k));
+        Object.entries(payload.data).filter(([k]) => k.startsWith('dash_')).forEach(([k, v]) => localStorage.setItem(k, v));
         alert(t('import-success'));
         location.reload();
       } catch(e){
@@ -2549,15 +1895,13 @@
     '!ghr': q => 'https://github.com/search?q=' + encodeURIComponent(q) + '&type=repositories'
   };
 
-  function getBookmarks(){
-    try{ return JSON.parse(localStorage.getItem(LS_BM)||'[]'); }catch(e){ return []; }
-  }
+  function getBookmarks(){ return layout.filter(w => w.type === 'bookmarks').flatMap(w => loadList('bookmarks', w.id)); }
 
   let acTimer=null;
 
   function fetchPublicAutocomplete(query){
     return new Promise(resolve => {
-      const cbName = '__gsac_' + Date.now();
+      const cbName = '__gsac_' + Date.now() + Math.random().toString(36).slice(2,6);
       const s = document.createElement('script');
       let settled = false;
       const finish = (res) => {
@@ -2565,7 +1909,7 @@
         settled = true;
         clearTimeout(timer);
         try{ document.head.removeChild(s); }catch(e){}
-        delete window[cbName];
+        window[cbName] = () => {};
         resolve(res);
       };
       const timer = setTimeout(() => finish([]), 3000);
@@ -2588,9 +1932,12 @@
     searchHint.textContent=bang?bang.toUpperCase():'';
 
     const bm=getBookmarks().filter(b=>b.name.toLowerCase().includes(lower)||b.url.toLowerCase().includes(lower));
-    const bangMatches=Object.keys(BANGS).filter(b=>b.includes(lower));
-    let suggestions=await fetchPublicAutocomplete(v);
-    if(searchInput.value.trim()!==v)return;
+    const bangMatches=lower.startsWith('!')?Object.keys(BANGS).filter(b=>b.startsWith(lower)):[];
+    paintAC(v,bm,bangMatches,[]);
+    const suggestions=await fetchPublicAutocomplete(v);
+    if(searchInput.value.trim()===v && document.activeElement===searchInput && acIndex<0 && suggestions.length) paintAC(v,bm,bangMatches,suggestions);
+  }
+  function paintAC(v,bm,bangMatches,suggestions){
 
     let html='', items=[];
     if(bm.length){
@@ -2675,145 +2022,21 @@
   });
 
   /* ===================== INIT ===================== */
-  // Inject runtime styles for new components
-  (function injectStyles(){
-    const style = document.createElement('style');
-    style.textContent = `
-      /* Weather hourly forecast strip */
-      .weather-forecast{display:flex;gap:6px;overflow-x:auto;padding:6px 0 2px;scrollbar-width:none;margin-top:4px;}
-      .weather-forecast::-webkit-scrollbar{display:none;}
-      .wf-slot{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:36px;flex-shrink:0;}
-      .wf-time{font-size:9px;opacity:.5;letter-spacing:.04em;text-transform:uppercase;}
-      .wf-icon{font-size:16px;line-height:1;}
-      .wf-temp{font-size:11px;font-weight:600;}
-      /* AniList widgets */
-      .al-auth{display:flex;flex-direction:column;gap:10px;padding:8px;}
-      .al-auth-logo{font-size:18px;font-weight:700;color:#3db4f2;letter-spacing:.06em;}
-      .al-auth-hint{font-size:11px;opacity:.7;margin:0;line-height:1.5;}
-      .al-auth-hint a{color:#3db4f2;}
-      .al-auth-note{font-size:10px;opacity:.5;line-height:1.4;}
-      .al-auth-note code{background:var(--c-surface2,rgba(255,255,255,.08));padding:1px 4px;border-radius:3px;font-size:10px;}
-      .al-client-input,.al-search{width:100%;padding:6px 8px;background:var(--c-surface2,rgba(255,255,255,.08));border:1px solid var(--c-border,rgba(255,255,255,.12));border-radius:6px;color:inherit;font-size:12px;box-sizing:border-box;}
-      .al-go-btn,.al-login-btn{display:inline-block;padding:7px 16px;background:#3db4f2;color:#000;border:none;border-radius:6px;font-size:12px;font-weight:700;cursor:pointer;text-decoration:none;letter-spacing:.04em;}
-      .al-go-btn:hover,.al-login-btn:hover{background:#5bc4ff;}
-      .al-loading,.al-empty{padding:20px;opacity:.5;font-size:12px;text-align:center;}
-      .al-header{display:flex;align-items:center;justify-content:space-between;padding:4px 0 8px;font-size:11px;font-weight:600;letter-spacing:.06em;opacity:.7;}
-      .al-logout-btn{background:none;border:none;color:inherit;opacity:.4;cursor:pointer;font-size:11px;padding:0;}
-      .al-logout-btn:hover{opacity:.8;}
-      /* Recent list */
-      .al-recent-list{display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:calc(100% - 36px);}
-      .al-recent-item{display:flex;gap:8px;align-items:center;text-decoration:none;color:inherit;padding:5px 6px;border-radius:6px;border-left:3px solid var(--al-color,#3db4f2);background:var(--c-surface2,rgba(255,255,255,.04));transition:background .15s;}
-      .al-recent-item:hover{background:var(--c-surface3,rgba(255,255,255,.1));}
-      .al-cover{width:36px;height:50px;object-fit:cover;border-radius:4px;flex-shrink:0;}
-      .al-cover-sm{width:28px;height:40px;object-fit:cover;border-radius:3px;flex-shrink:0;}
-      .al-recent-info{display:flex;flex-direction:column;gap:3px;min-width:0;}
-      .al-title{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:inherit;}
-      .al-meta{font-size:10px;opacity:.55;display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
-      .al-status-badge{font-size:9px;padding:1px 5px;border-radius:3px;font-weight:700;letter-spacing:.04em;background:var(--al-color,#3db4f2);color:#000;}
-      .al-status-badge.al-status-current{background:#3db4f2;color:#000;}
-      .al-status-badge.al-status-completed{background:#2ecc71;color:#000;}
-      .al-status-badge.al-status-paused{background:#e67e22;color:#000;}
-      .al-status-badge.al-status-dropped{background:#e74c3c;color:#fff;}
-      /* Notification list */
-      .al-notif-list{display:flex;flex-direction:column;gap:4px;overflow-y:auto;max-height:calc(100% - 36px);}
-      .al-notif-item{display:flex;gap:8px;align-items:center;padding:5px 6px;border-radius:6px;background:var(--c-surface2,rgba(255,255,255,.04));font-size:11px;line-height:1.4;color:inherit;text-decoration:none;}
-      .al-notif-item:hover{background:var(--c-surface3,rgba(255,255,255,.1));}
-      .al-notif-cover{width:24px;height:34px;object-fit:cover;border-radius:3px;flex-shrink:0;}
-      .al-notif-icon{font-size:14px;width:24px;text-align:center;flex-shrink:0;}
-      .al-notif-text{min-width:0;}
-      /* Tracker */
-      .al-search-row{margin-bottom:6px;}
-      .al-tracker-list{display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:calc(100% - 72px);}
-      .al-tracker-item{display:flex;gap:8px;align-items:center;padding:5px 6px;border-radius:6px;border-left:3px solid var(--al-color,#3db4f2);background:var(--c-surface2,rgba(255,255,255,.04));transition:opacity .2s,background .15s;}
-      .al-tracker-item.al-saving{opacity:.5;}
-      .al-tracker-item.al-saved{background:rgba(46,204,113,.15);}
-      .al-tracker-item.al-error{background:rgba(231,76,60,.15);}
-      .al-tracker-info{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;}
-      .al-progress-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;}
-      .al-ep-btn{background:var(--c-surface2,rgba(255,255,255,.1));border:none;color:inherit;width:20px;height:20px;border-radius:4px;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;flex-shrink:0;line-height:1;}
-      .al-ep-btn:hover{background:var(--c-surface3,rgba(255,255,255,.2));}
-      .al-ep-cur{font-size:13px;font-weight:700;min-width:16px;text-align:center;}
-      .al-ep-sep,.al-ep-tot{font-size:11px;opacity:.5;}
-      .al-status-sel{background:var(--c-surface2,rgba(255,255,255,.08));border:1px solid var(--c-border,rgba(255,255,255,.12));border-radius:4px;color:inherit;font-size:10px;padding:2px 4px;cursor:pointer;margin-left:4px;}
-      /* Offline banner */
-      #offlineBanner{display:none;position:fixed;top:0;left:0;right:0;z-index:9999;
-        background:#e74c3c;color:#fff;text-align:center;font-size:12px;
-        letter-spacing:.08em;padding:5px 0;font-family:inherit;}
-      body.offline #offlineBanner{display:block;}
-
-      /* ---- AL Tracker: category tabs + poster grid ---- */
-      .al-tracker-wrap{display:flex;flex-direction:column;height:100%;gap:0;}
-      .al-trk-header{display:flex;align-items:center;justify-content:space-between;padding:0 0 6px;font-size:11px;font-weight:600;letter-spacing:.06em;opacity:.7;flex-shrink:0;}
-      .al-trk-user{font-size:11px;}
-      .al-tab-bar{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding-bottom:6px;flex-shrink:0;}
-      .al-tab-bar::-webkit-scrollbar{display:none;}
-      .al-tab{display:flex;align-items:center;gap:4px;padding:5px 9px;border:1px solid rgba(255,255,255,.1);border-radius:20px;background:rgba(255,255,255,.04);color:rgba(255,255,255,.45);cursor:pointer;font-size:10px;font-weight:600;letter-spacing:.04em;white-space:nowrap;transition:.15s;}
-      .al-tab:hover{border-color:rgba(255,255,255,.25);color:rgba(255,255,255,.75);}
-      .al-tab.al-tab-active{background:var(--accent,#e5231b);border-color:var(--accent,#e5231b);color:#fff;}
-      .al-tab-icon{font-size:11px;}
-      .al-tab-count{font-size:9px;background:rgba(255,255,255,.15);border-radius:9px;padding:1px 5px;min-width:16px;text-align:center;}
-      .al-tab-active .al-tab-count{background:rgba(0,0,0,.25);}
-      .al-grid-wrap{flex:1;overflow-y:auto;min-height:0;}
-      .al-poster-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;padding:4px 0;}
-      .al-poster-item{position:relative;border-radius:8px;overflow:hidden;cursor:pointer;background:rgba(255,255,255,.04);border:2px solid transparent;transition:border-color .15s,transform .15s;}
-      .al-poster-item:hover{border-color:var(--al-color,#3db4f2);transform:scale(1.03);}
-      .al-poster-item:hover .al-poster-hover{opacity:1;}
-      .al-poster-img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block;}
-      .al-poster-hover{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.65);opacity:0;transition:opacity .15s;pointer-events:none;}
-      .al-poster-hint{font-size:11px;font-weight:700;letter-spacing:.08em;color:#fff;padding:5px 12px;border:1px solid rgba(255,255,255,.3);border-radius:20px;}
-      .al-poster-footer{position:absolute;bottom:0;left:0;right:0;padding:18px 6px 5px;background:linear-gradient(transparent,rgba(0,0,0,.85));display:flex;flex-direction:column;gap:2px;}
-      .al-poster-name{font-size:10px;font-weight:600;line-height:1.2;color:#fff;text-shadow:0 1px 3px #000;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
-      .al-poster-ep{font-size:9px;color:rgba(255,255,255,.65);font-weight:600;}
-      .al-poster-score{font-size:9px;color:#ffd700;font-weight:700;}
-      .al-poster-fav{font-size:9px;color:#e74c3c;}
-
-      /* Edit panel */
-      .al-edit-panel{position:absolute;inset:0;background:var(--surface,#0b0b0b);z-index:10;flex-direction:column;gap:0;overflow-y:auto;border-radius:inherit;}
-      .al-ep-header{display:flex;gap:10px;align-items:flex-start;padding:12px;border-bottom:1px solid rgba(255,255,255,.08);flex-shrink:0;}
-      .al-ep-cover{width:60px;height:85px;object-fit:cover;border-radius:5px;flex-shrink:0;}
-      .al-ep-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;}
-      .al-ep-title{font-size:13px;font-weight:700;color:inherit;text-decoration:none;line-height:1.3;display:block;}
-      .al-ep-title:hover{color:var(--accent,#e5231b);}
-      .al-ep-avg{font-size:11px;opacity:.5;}
-      .al-ep-close{background:none;border:none;color:rgba(255,255,255,.4);cursor:pointer;font-size:16px;padding:0 2px;flex-shrink:0;align-self:flex-start;}
-      .al-ep-close:hover{color:inherit;}
-      .al-ep-fields{display:flex;flex-direction:column;gap:0;padding:0 12px;}
-      .al-ep-field{padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06);}
-      .al-ep-field:last-child{border-bottom:none;}
-      .al-ep-field label{display:block;font-size:9px;letter-spacing:.1em;opacity:.45;margin-bottom:6px;text-transform:uppercase;font-weight:600;}
-      .al-ep-counter{display:flex;align-items:center;gap:6px;}
-      .al-ep-dec,.al-ep-inc{width:28px;height:28px;border-radius:6px;background:rgba(255,255,255,.1);border:none;color:inherit;font-size:18px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:.12s;}
-      .al-ep-dec:hover,.al-ep-inc:hover{background:rgba(255,255,255,.2);}
-      .al-ep-num{width:56px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:inherit;border-radius:6px;padding:5px 8px;font-size:14px;font-weight:700;text-align:center;outline:none;}
-      .al-ep-num:focus{border-color:var(--accent,#e5231b);}
-      .al-ep-of{font-size:12px;opacity:.4;}
-      .al-ep-status{width:100%;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:inherit;border-radius:6px;padding:7px 10px;font-size:13px;outline:none;cursor:pointer;}
-      .al-ep-status:focus{border-color:var(--accent,#e5231b);}
-      .al-ep-score-wrap{display:flex;align-items:center;gap:8px;}
-      .al-ep-score{width:70px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:inherit;border-radius:6px;padding:7px 10px;font-size:14px;font-weight:700;text-align:center;outline:none;}
-      .al-ep-score:focus{border-color:var(--accent,#e5231b);}
-      .al-ep-score-unit{font-size:12px;opacity:.4;}
-      .al-fav-btn{padding:7px 14px;border-radius:20px;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.06);color:rgba(255,255,255,.6);cursor:pointer;font-size:12px;font-weight:600;transition:.15s;}
-      .al-fav-btn:hover{border-color:rgba(255,255,255,.3);color:inherit;}
-      .al-fav-btn.al-fav-on{background:rgba(231,76,60,.2);border-color:#e74c3c;color:#e74c3c;}
-      .al-ep-actions{display:flex;gap:8px;padding:12px;flex-shrink:0;margin-top:auto;}
-      .al-ep-cancel{flex:1;padding:9px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:transparent;color:rgba(255,255,255,.5);cursor:pointer;font-size:13px;}
-      .al-ep-cancel:hover{color:inherit;border-color:rgba(255,255,255,.3);}
-      .al-ep-save{flex:2;padding:9px;border-radius:8px;border:none;background:var(--accent,#e5231b);color:#fff;font-weight:700;cursor:pointer;font-size:13px;transition:.15s;}
-      .al-ep-save:hover{opacity:.85;}
-      .al-ep-save:disabled{opacity:.4;cursor:not-allowed;}
-    `;
-    document.head.appendChild(style);
-    // Offline/online detection
-    const banner = document.createElement('div');
-    banner.id = 'offlineBanner';
-    banner.textContent = '• OFFLINE — showing cached data';
-    document.body.prepend(banner);
-    function syncOnline(){ document.body.classList.toggle('offline', !navigator.onLine); }
-    syncOnline();
-    window.addEventListener('online', syncOnline);
-    window.addEventListener('offline', syncOnline);
+  (function migrate(){
+    // calendar events used to be keyed by UTC date (one day early in Italy)
+    if(localStorage.getItem('dash_events_local')) return;
+    try{
+      const old = JSON.parse(localStorage.getItem(LS_EVENTS) || '{}'), next = {};
+      Object.entries(old).forEach(([k, v]) => {
+        const hit = [-1,0,1].map(n => { const [y,m,d] = k.split('-').map(Number); return new Date(y, m-1, d+n); }).find(d => d.toISOString().slice(0,10) === k);
+        next[hit ? todayKey(hit) : k] = v;
+      });
+      localStorage.setItem(LS_EVENTS, JSON.stringify(next));
+    }catch(e){}
+    localStorage.setItem('dash_events_local', '1');
   })();
+  const offline = () => document.body.classList.toggle('offline', !navigator.onLine);
+  window.addEventListener('online', offline); window.addEventListener('offline', offline); offline();
 
   // Apply i18n first
   applyI18n();
