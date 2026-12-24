@@ -1,8 +1,6 @@
 # DASH
 Dashboard personale
 
-[Mio Layout](https://files.catbox.moe/h7etah.json)
-
 ## API esterne usate
 
 | Widget | Servizio | Autenticazione |
