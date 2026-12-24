@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>DASH — Nothing Mix</title>
+  <link rel="icon" type="image/x-icon" href="icon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="offlineBanner">• OFFLINE</div>
+
+  <div class="app">
+    <main class="board" id="grid"></main>
+  </div>
+
+  <nav class="dock" id="dock" aria-label="Barra comandi">
+    <div class="dock-normal" id="dockNormal">
+      <form class="dock-search" id="searchForm" autocomplete="off" role="search">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4 4"/></svg>
+        <input id="searchInput" type="text" autocomplete="off" spellcheck="false" data-i18n-ph="search" data-i18n-aria="search" aria-label="Search">
+        <span class="search-hint" id="searchHint"></span>
+        <div class="autocomplete" id="autocomplete" role="listbox"></div>
+      </form>
+      <button class="dock-btn" type="button" id="editBtn" data-i18n-title="edit-layout" data-i18n-aria="edit-layout" title="Modifica layout" aria-label="Modifica layout">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>
+      </button>
+      <button class="dock-btn" type="button" id="addBtn" data-i18n-title="add-widget-btn" data-i18n-aria="add-widget-btn" title="+ Aggiungi widget" aria-label="+ Aggiungi widget">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button class="dock-btn" type="button" id="settingsBtn" data-i18n-title="settings-title" data-i18n-aria="settings-title" title="Impostazioni" aria-label="Impostazioni">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6"/></svg>
+      </button>
+    </div>
+    <div class="dock-edit" id="dockEdit">
+      <button class="dock-btn dock-widget" type="button" id="widgetBtn">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span data-i18n="widget">Widget</span>
+      </button>
+      <button class="dock-btn dock-done" type="button" id="doneBtn" data-i18n="done">Fine</button>
+    </div>
+  </nav>
+
+  <div class="picker" id="picker" role="dialog" aria-label="Aggiungi widget">
+    <div class="picker-head">
+      <span data-i18n="add-widget">• ADD WIDGET</span>
+      <button class="picker-x" type="button" id="pickerClose" aria-label="Chiudi">✕</button>
+    </div>
+    <div class="picker-tone" id="pickerTone" role="group" data-i18n-aria="tone-label" aria-label="Colore widget">
+      <span class="picker-tone-label" data-i18n="tone-label">Colore</span>
+      <div class="tone-seg">
+        <button type="button" class="tone-opt active" data-tone="dark" aria-pressed="true">
+          <i class="tone-dot tone-dot-dark"></i><span data-i18n="tone-dark">Nero</span>
+        </button>
+        <button type="button" class="tone-opt" data-tone="color" aria-pressed="false">
+          <i class="tone-dot tone-dot-color"></i><span data-i18n="tone-color">Colorato</span>
+        </button>
+      </div>
+    </div>
+    <div class="picker-list" id="pickerList"></div>
+  </div>
+
+  <div class="modal-backdrop" id="settingsBackdrop">
+    <div class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-head">
+        <h2 class="modal-title" id="settingsTitle" data-i18n="settings">• SETTINGS</h2>
+        <button class="modal-x" type="button" id="settingsClose" data-i18n-aria="close" aria-label="Chiudi">✕</button>
+      </div>
+      <div class="settings-body">
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="lang">Language</div>
+            <div class="setting-desc" data-i18n="lang-desc">Switch interface between English and Italian</div>
+          </div>
+          <select class="mini-select" id="langSelect" data-i18n-aria="lang" aria-label="Language">
+            <option value="en">EN · English</option>
+            <option value="it">IT · Italiano</option>
+          </select>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="fit">Disposizione</div>
+            <div class="setting-desc" data-i18n="fit-desc">Schermo intero, oppure pagina normale che scorre</div>
+          </div>
+          <div class="seg" role="group" data-i18n-aria="fit" aria-label="Disposizione">
+            <button type="button" data-fit="full" aria-pressed="true" data-i18n="fit-full">Schermo intero</button>
+            <button type="button" data-fit="normal" aria-pressed="false" data-i18n="fit-normal">Normale</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info"><div class="setting-label" data-i18n="cols">Colonne griglia</div></div>
+          <div class="seg" role="group" data-i18n-aria="cols" aria-label="Colonne griglia">
+            <button type="button" data-pref="cols" data-val="4" aria-pressed="false">4</button>
+            <button type="button" data-pref="cols" data-val="6" aria-pressed="false">6</button>
+            <button type="button" data-pref="cols" data-val="8" aria-pressed="false">8</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info"><div class="setting-label" data-i18n="rows">Righe griglia (schermo intero)</div></div>
+          <div class="seg" role="group" data-i18n-aria="rows" aria-label="Righe griglia (schermo intero)">
+            <button type="button" data-pref="rows" data-val="4" aria-pressed="false">4</button>
+            <button type="button" data-pref="rows" data-val="5" aria-pressed="false">5</button>
+            <button type="button" data-pref="rows" data-val="6" aria-pressed="false">6</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info"><div class="setting-label" data-i18n="anim">Animazioni</div></div>
+          <div class="seg" role="group" data-i18n-aria="anim" aria-label="Animazioni">
+            <button type="button" data-pref="anim" data-val="on" aria-pressed="false" data-i18n="on">Attive</button>
+            <button type="button" data-pref="anim" data-val="off" aria-pressed="false" data-i18n="off">Spente</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="theme">Tema</div>
+            <div class="setting-desc" data-i18n="theme-desc">Sfondo nero o chiaro per l'interfaccia</div>
+          </div>
+          <div class="seg" role="group" data-i18n-aria="theme" aria-label="Tema">
+            <button type="button" data-theme="dark" aria-pressed="true" data-i18n="theme-dark">Scuro</button>
+            <button type="button" data-theme="light" aria-pressed="false" data-i18n="theme-light">Chiaro</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="accent-color">Colore d'accento</div>
+            <div class="setting-desc" data-i18n="accent-color-desc">Scegli un colore personalizzato per pulsanti, bordi e bagliori</div>
+          </div>
+          <div class="swatches" id="swatches">
+            <button type="button" class="swatch" data-color="#e5231b" style="--c:#e5231b" aria-label="Rosso"></button>
+            <button type="button" class="swatch" data-color="#ff7a00" style="--c:#ff7a00" aria-label="Arancio"></button>
+            <button type="button" class="swatch" data-color="#2f7cf6" style="--c:#2f7cf6" aria-label="Blu"></button>
+            <button type="button" class="swatch" data-color="#23c16b" style="--c:#23c16b" aria-label="Verde"></button>
+            <button type="button" class="swatch" data-color="#f2c200" style="--c:#f2c200" aria-label="Giallo"></button>
+            <input type="color" id="accentColorInput" class="accent-picker" value="#e5231b" data-i18n-title="accent-color" aria-label="Colore personalizzato">
+            <button type="button" class="icon-reset-btn" id="resetAccentColor" data-i18n-title="reset-color-title" aria-label="Ripristina colore predefinito">↺</button>
+          </div>
+        </div>
+
+        <div class="settings-row settings-row-bg">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="custom-bg">Sfondo personalizzato</div>
+            <div class="setting-desc" data-i18n="custom-bg-desc">Incolla il link di un'immagine da usare come sfondo</div>
+          </div>
+          <div class="settings-bg-controls">
+            <input type="url" id="customBgInput" class="bg-url-input" data-i18n-ph="custom-bg-ph" data-i18n-aria="custom-bg" placeholder="https://esempio.com/immagine.jpg" inputmode="url">
+            <button type="button" class="icon-reset-btn" id="resetCustomBg" data-i18n-title="reset-bg-title" aria-label="Rimuovi sfondo personalizzato">↺</button>
+          </div>
+        </div>
+
+        <div class="settings-row settings-row-bg">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="bg-opacity">Opacità overlay sfondo</div>
+            <div class="setting-desc" data-i18n="bg-opacity-desc">Regola quanto scurire l'immagine di sfondo</div>
+          </div>
+          <div class="settings-opacity-controls">
+            <input type="range" id="bgOpacityInput" class="opacity-slider" min="0" max="100" value="72" data-i18n-aria="bg-opacity" aria-label="Opacità overlay sfondo">
+            <span class="opacity-value" id="bgOpacityValue">72%</span>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="reset">Reset layout</div>
+            <div class="setting-desc" data-i18n="reset-desc">Ripristina i widget predefiniti</div>
+          </div>
+          <button type="button" class="ghost-btn" id="resetLayout" data-i18n="reset">Reset</button>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="export">Esporta dati</div>
+            <div class="setting-desc" data-i18n="export-desc">Salva layout, widget e dati in un file JSON</div>
+          </div>
+          <button type="button" class="ghost-btn" id="exportData" data-i18n="export">Esporta</button>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="import">Importa dati</div>
+            <div class="setting-desc" data-i18n="import-desc">Ripristina da un file JSON esportato in precedenza</div>
+          </div>
+          <button type="button" class="ghost-btn" id="importData" data-i18n="import">Importa</button>
+          <input type="file" id="importFileInput" accept="application/json,.json" hidden>
+        </div>
+
+        <div class="settings-row">
+          <div class="setting-info">
+            <div class="setting-label" data-i18n="clear">Cancella dati</div>
+            <div class="setting-desc" data-i18n="clear-desc">Elimina note, todo, eventi e segnalibri</div>
+          </div>
+          <button type="button" class="ghost-btn danger" id="clearAll" data-i18n="clear">Cancella</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="custBackdrop">
+    <div class="modal cust-modal" id="custModal" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="script.js"></script>
+</body>
+</html>
