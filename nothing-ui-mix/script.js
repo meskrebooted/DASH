@@ -130,7 +130,7 @@
   /* ===================== I18N ===================== */
   const I18N = {
     en: {
-      'search': 'Search the web · try !yt !gh !w',
+      'search': 'Search the web · try !ai !yt !gh !w',
       'add-widget-btn': '+ Add widget',
       'add-widget': '• ADD WIDGET',
       'close': 'Close',
@@ -295,7 +295,7 @@
       'cancel': 'Cancel'
     },
     it: {
-      'search': 'Cerca nel web · prova !yt !gh !w',
+      'search': 'Cerca nel web · prova !ai !yt !gh !w',
       'add-widget-btn': '+ Aggiungi widget',
       'add-widget': '• AGGIUNGI WIDGET',
       'close': 'Chiudi',
@@ -2645,6 +2645,7 @@
   let acItems = [];
 
   const BANGS = {
+    '!ai': q => 'https://chatgpt.com/?q=' + encodeURIComponent(q),
     '!yt': q => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q),
     '!gh': q => 'https://github.com/search?q=' + encodeURIComponent(q),
     '!w':  q => 'https://en.wikipedia.org/wiki/Special:Search?search=' + encodeURIComponent(q),
